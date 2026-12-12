@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Yama Discord bot: AI chat, moderation, verification captcha, staff tools",
+  "description": "Yama Discord bot: AI chat, moderation, verification captcha, staff tools, music",
   "scripts": {
     "start": "tsx bot.ts",
     "check": "tsc --noEmit"
@@ -12,12 +12,16 @@
     "node": ">=20"
   },
   "dependencies": {
+    "@discordjs/voice": "^0.19.0",
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
     "@napi-rs/canvas": "^0.1.0",
     "dejavu-fonts-ttf": "^2.0.0",
     "discord.js": "^14.27.0",
     "dotenv": "^17.2.3",
     "firebase": "^13.0.0",
+    "libsodium-wrappers": "^0.7.15",
+    "opusscript": "^0.1.1",
+    "prism-media": "^1.3.5",
     "sharp": "^0.33.5",
     "tsx": "^4.23.15"
   },
