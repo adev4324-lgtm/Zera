@@ -9650,7 +9650,9 @@ function musicPost(s: MusicSession, text: string): void {
 async function playMusicTrack(s: MusicSession, track: MusicTrack): Promise<void> {
   const voice = await getVoiceLib();
   const prism = await getPrism();
-  const ff = new prism.FFmpeg({
+  const FFmpegCtor = prism.FFmpeg ?? prism.default?.FFmpeg;
+  if (!FFmpegCtor) throw new Error('Voice audio decoder is missing. Check that prism-media is installed.');
+  const ff = new FFmpegCtor({
     args: ['-reconnect', '1', '-reconnect_streamed', '1', '-i', track.audio, '-analyze_duration', '0', '-loglevel', '0', '-f', 's16le', '-ar', '48000', '-ac', '2']
   });
   const resource = voice.createAudioResource(ff, { inputType: voice.StreamType.Raw, inlineVolume: true });
