@@ -9565,7 +9565,7 @@ async function handleOwnerDm(message: any): Promise<boolean> {
 // In the music channel: a song name plays it, `next`, `pause`, `resume`, `volume 1-100`, `play <song> [by <artist>]`.
 const MUSIC_JOIN_WINDOW_MS = 10 * 60 * 1000;
 type MusicTrack = { id: string; title: string; artist: string; artistId: string; audio: string; license: string; genre: string };
-type MusicSession = { guildId: string; textChannelId: string; voiceChannelId: string; connection: any; player: any; volume: number; paused: boolean; current: MusicTrack | null; joinTimer: any; proc?: any };
+type MusicSession = { guildId: string; textChannelId: string; voiceChannelId: string; connection: any; player: any; volume: number; paused: boolean; current: MusicTrack | null; joinTimer: any; proc?: any; startedAt?: number; failures?: number };
 const musicChannels = new Map<string, string>();
 const musicSessions = new Map<string, MusicSession>();
 let voiceLibCache: any = null;
@@ -9655,9 +9655,11 @@ async function playMusicTrack(s: MusicSession, track: MusicTrack): Promise<void>
   try { s.proc?.kill('SIGKILL'); } catch { /* previous track already ended */ }
   const proc = spawn(ffmpegBinary, [
     '-reconnect', '1', '-reconnect_streamed', '1', '-i', track.audio,
-    '-analyze_duration', '0', '-loglevel', '0', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
-  ], { stdio: ['ignore', 'pipe', 'ignore'] });
+    '-analyze_duration', '0', '-loglevel', 'error', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
+  ], { stdio: ['ignore', 'pipe', 'pipe'] });
   proc.on('error', (err: any) => console.warn('ffmpeg failed to start:', err));
+  proc.stderr?.on('data', (d: Buffer) => console.warn('ffmpeg:', d.toString().slice(0, 300)));
+  s.startedAt = Date.now();
   s.proc = proc;
   const resource = voice.createAudioResource(proc.stdout, { inputType: voice.StreamType.Raw, inlineVolume: true });
   resource.volume?.setVolume(s.volume / 100);
@@ -9681,6 +9683,17 @@ async function advanceMusic(s: MusicSession): Promise<void> {
     musicPost(s, `❌ Music stopped: ${(err as Error).message}`);
     await stopMusicSession(s);
   }
+}
+
+// A track that ends within 15 seconds counts as a failure. Three in a row stops the system instead of looping.
+async function onMusicTrackEnded(s: MusicSession): Promise<void> {
+  const played = Date.now() - (s.startedAt || 0);
+  s.failures = played < 15_000 ? (s.failures || 0) + 1 : 0;
+  if ((s.failures || 0) >= 3) {
+    await stopMusicSession(s, '❌ Tracks keep ending right away, so music stopped. Check the bot logs for ffmpeg errors.');
+    return;
+  }
+  await advanceMusic(s);
 }
 
 async function stopMusicSession(s: MusicSession, note?: string): Promise<void> {
@@ -9715,7 +9728,7 @@ async function startMusicSession(message: any, vcId: string): Promise<MusicSessi
   };
   player.on('stateChange', (oldState: any, newState: any) => {
     if (newState.status === 'idle' && oldState.status !== 'idle' && s.current && !s.paused && musicSessions.get(s.guildId) === s) {
-      void advanceMusic(s);
+      void onMusicTrackEnded(s);
     }
   });
   musicSessions.set(s.guildId, s);
