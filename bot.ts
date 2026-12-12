@@ -9370,6 +9370,27 @@ async function ghApplyEdit(repo: string, base: string, path: string, instruction
   return text;
 }
 
+// Lists every file on the base branch, so planned paths can be checked before anything is written.
+async function ghFileList(repo: string, base: string): Promise<string[]> {
+  const r = await ghApi(`/repos/${repo}/git/trees/${encodeURIComponent(base)}?recursive=1`);
+  if (r.status !== 200 || !Array.isArray(r.json?.tree)) throw new Error(`GitHub couldn't list files on ${base} (${r.status})`);
+  return r.json.tree.filter((t: any) => t.type === 'blob').map((t: any) => String(t.path));
+}
+
+function editDistance(a: string, b: string): number {
+  const dp: number[][] = Array.from({ length: a.length + 1 }, (_, i) => Array.from({ length: b.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)));
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  }
+  return dp[a.length][b.length];
+}
+
+// Close matches for a path that doesn't exist, such as read.md for readme.md.
+function suggestPaths(path: string, files: string[]): string[] {
+  const lower = path.toLowerCase();
+  return files.filter(f => f.toLowerCase() === lower || editDistance(f.toLowerCase(), lower) <= 2).slice(0, 3);
+}
+
 // Checks the planned changes, runs edits, and builds the preview the owner confirms.
 async function prepareOwnerPlan(plan: any, attachment: { name: string; buf: Buffer } | null): Promise<{ ok: true; plan: any; preview: string } | { ok: false; error: string }> {
   const repo = String(plan.repo || '');
@@ -9379,11 +9400,18 @@ async function prepareOwnerPlan(plan: any, attachment: { name: string; buf: Buff
   const info = await ghApi(`/repos/${repo}`);
   if (info.status !== 200) return { ok: false, error: `GitHub couldn't open ${repo} (${info.status}).` };
   const base = String(plan.base || info.json.default_branch);
+  let files: string[];
+  try { files = await ghFileList(repo, base); } catch (e: any) { return { ok: false, error: e?.message || 'could not list files' }; }
+  const fileSet = new Set(files);
   const out: any[] = [];
   const lines: string[] = [];
   for (const c of changes) {
     const path = ghSafePath(c.path);
     if (!path) return { ok: false, error: `Path not allowed: ${String(c.path).slice(0, 80)}` };
+    if ((c.op === 'edit' || c.op === 'move' || c.op === 'delete') && !fileSet.has(path)) {
+      const near = suggestPaths(path, files);
+      return { ok: false, error: `${path} doesn't exist on ${base}.${near.length ? ` Did you mean ${near.map(n => `\`${n}\``).join(' or ')}? Send the exact path and I'll plan it again.` : ''}` };
+    }
     if (c.op === 'write') {
       let content: Buffer;
       if (c.content_from === 'attachment') {
