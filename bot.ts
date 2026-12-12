@@ -9565,7 +9565,7 @@ async function handleOwnerDm(message: any): Promise<boolean> {
 // In the music channel: a song name plays it, `next`, `pause`, `resume`, `volume 1-100`, `play <song> [by <artist>]`.
 const MUSIC_JOIN_WINDOW_MS = 10 * 60 * 1000;
 type MusicTrack = { id: string; title: string; artist: string; artistId: string; audio: string; license: string; genre: string };
-type MusicSession = { guildId: string; textChannelId: string; voiceChannelId: string; connection: any; player: any; volume: number; paused: boolean; current: MusicTrack | null; joinTimer: any };
+type MusicSession = { guildId: string; textChannelId: string; voiceChannelId: string; connection: any; player: any; volume: number; paused: boolean; current: MusicTrack | null; joinTimer: any; proc?: any };
 const musicChannels = new Map<string, string>();
 const musicSessions = new Map<string, MusicSession>();
 let voiceLibCache: any = null;
@@ -9649,13 +9649,17 @@ function musicPost(s: MusicSession, text: string): void {
 
 async function playMusicTrack(s: MusicSession, track: MusicTrack): Promise<void> {
   const voice = await getVoiceLib();
-  const prism = await getPrism();
-  const FFmpegCtor = prism.FFmpeg ?? prism.default?.FFmpeg;
-  if (!FFmpegCtor) throw new Error('Voice audio decoder is missing. Check that prism-media is installed.');
-  const ff = new FFmpegCtor({
-    args: ['-reconnect', '1', '-reconnect_streamed', '1', '-i', track.audio, '-analyze_duration', '0', '-loglevel', '0', '-f', 's16le', '-ar', '48000', '-ac', '2']
-  });
-  const resource = voice.createAudioResource(ff, { inputType: voice.StreamType.Raw, inlineVolume: true });
+  if (!ffmpegBinary) throw new Error('FFmpeg is not installed. The bot owner needs @ffmpeg-installer/ffmpeg in the project.');
+  // Run ffmpeg directly and feed its raw audio to the voice player. This avoids prism-media's ffmpeg lookup.
+  const { spawn } = await import('child_process');
+  try { s.proc?.kill('SIGKILL'); } catch { /* previous track already ended */ }
+  const proc = spawn(ffmpegBinary, [
+    '-reconnect', '1', '-reconnect_streamed', '1', '-i', track.audio,
+    '-analyze_duration', '0', '-loglevel', '0', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
+  ], { stdio: ['ignore', 'pipe', 'ignore'] });
+  proc.on('error', (err: any) => console.warn('ffmpeg failed to start:', err));
+  s.proc = proc;
+  const resource = voice.createAudioResource(proc.stdout, { inputType: voice.StreamType.Raw, inlineVolume: true });
   resource.volume?.setVolume(s.volume / 100);
   s.current = track;
   s.paused = false;
@@ -9682,6 +9686,7 @@ async function advanceMusic(s: MusicSession): Promise<void> {
 async function stopMusicSession(s: MusicSession, note?: string): Promise<void> {
   clearTimeout(s.joinTimer);
   try { s.player.stop(true); } catch { /* already stopped */ }
+  try { s.proc?.kill('SIGKILL'); } catch { /* already stopped */ }
   try { s.connection.destroy(); } catch { /* already gone */ }
   musicSessions.delete(s.guildId);
   if (note) musicPost(s, note);
