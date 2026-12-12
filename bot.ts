@@ -9253,7 +9253,8 @@ async function handleMailDm(message: any): Promise<boolean> {
 
 // ── Owner DM chat + GitHub agent (bot owner only) ──
 // `z!dmchat on|off` turns the AI chat in your DMs on or off. GitHub changes are planned first and written only after you reply `apply`.
-// Each apply creates a new branch (bot/...) and opens a pull request. Nothing lands on the base branch directly.
+// Mode `direct` (default): apply commits straight to the base branch. Mode `pr`: apply makes a bot/ branch and opens a pull request.
+// Switch with z!ghmode direct | pr.
 // Env: GITHUB_TOKEN (fine-grained token, Contents and Pull requests read & write, selected repos only), GITHUB_ALLOWED_REPOS (owner/name, comma list).
 const GH_API = 'https://api.github.com';
 const GH_MAX_FILE = 1_000_000;
@@ -9261,6 +9262,7 @@ const GH_MAX_CHANGES = 20;
 const OWNER_PLAN_TTL_MS = 10 * 60 * 1000;
 let ownerDmChatOn = false;
 let ownerDmChatLoaded = false;
+let ghDirectMode = true;
 const ownerDmHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
 const ownerPendingPlans = new Map<string, { plan: any; expires: number }>();
 
@@ -9270,7 +9272,9 @@ async function loadOwnerDmToggle(): Promise<void> {
   try {
     const snap: any = await getDoc(doc(firestoreDb, 'bot_settings', 'owner_dm_chat'));
     ownerDmChatOn = !!(snap && snap.exists() && snap.data().on);
-  } catch { /* stays off */ }
+    const m: any = await getDoc(doc(firestoreDb, 'bot_settings', 'github_mode'));
+    ghDirectMode = !(m && m.exists() && m.data().direct === false);
+  } catch { /* keep defaults */ }
 }
 
 async function setOwnerDmToggle(on: boolean): Promise<void> {
@@ -9419,9 +9423,12 @@ async function executeOwnerPlan(p: any): Promise<string> {
   const { repo, base, summary, changes } = p;
   const ref = await ghApi(`/repos/${repo}/git/ref/heads/${encodeURIComponent(base)}`);
   if (ref.status !== 200) return `GitHub couldn't read ${base} (${ref.status}). Nothing was changed.`;
-  const branch = `bot/${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`;
-  const mk = await ghApi(`/repos/${repo}/git/refs`, 'POST', { ref: `refs/heads/${branch}`, sha: ref.json.object.sha });
-  if (mk.status !== 201) return `Couldn't create branch ${branch} (${mk.status}). Nothing was changed.`;
+  const direct = ghDirectMode;
+  const branch = direct ? base : `bot/${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`;
+  if (!direct) {
+    const mk = await ghApi(`/repos/${repo}/git/refs`, 'POST', { ref: `refs/heads/${branch}`, sha: ref.json.object.sha });
+    if (mk.status !== 201) return `Couldn't create branch ${branch} (${mk.status}). Nothing was changed.`;
+  }
   const fail = (what: string, status: number) => `Failed on ${what} (${status}). Partial work is on branch ${branch}, so review it before merging.`;
   for (const c of changes) {
     if (c.op === 'write') {
@@ -9444,6 +9451,7 @@ async function executeOwnerPlan(p: any): Promise<string> {
       if (del.status >= 300) return fail(c.path, del.status);
     }
   }
+  if (direct) return `✅ Committed to ${base} on ${repo}: https://github.com/${repo}/commits/${base}`;
   const pr = await ghApi(`/repos/${repo}/pulls`, 'POST', {
     title: summary,
     head: branch,
@@ -9461,6 +9469,13 @@ async function handleOwnerDm(message: any): Promise<boolean> {
   const text = String(message.content || '').trim();
   const reply = (c: string) => message.reply({ content: clip(c, 1900), allowedMentions: { parse: [] } }).catch(() => {});
 
+  const modeCmd = /^z!ghmode\s+(direct|pr)$/i.exec(text);
+  if (modeCmd) {
+    ghDirectMode = modeCmd[1].toLowerCase() === 'direct';
+    if (firestoreDb) await setDoc(doc(firestoreDb, 'bot_settings', 'github_mode'), { direct: ghDirectMode }).catch(() => {});
+    await reply(ghDirectMode ? '⚡ GitHub mode: direct. Changes commit straight to the base branch after you reply apply.' : '🔀 GitHub mode: pr. Changes go to a new branch and open a pull request.');
+    return true;
+  }
   const toggle = /^z!dmchat\s+(on|off)$/i.exec(text);
   if (toggle) {
     await setOwnerDmToggle(toggle[1].toLowerCase() === 'on');
@@ -9508,7 +9523,8 @@ async function handleOwnerDm(message: any): Promise<boolean> {
     const prepared = await prepareOwnerPlan(plan, attachment);
     if (!prepared.ok) { await reply(`❌ ${prepared.error}`); return true; }
     ownerPendingPlans.set(message.author.id, { plan: prepared.plan, expires: Date.now() + OWNER_PLAN_TTL_MS });
-    await reply(`**Planned on ${prepared.plan.repo}** (base: ${prepared.plan.base}):\n${prepared.preview}\n\nReply \`apply\` to open a pull request, or \`cancel\`. This expires in 10 minutes.`);
+    const how = ghDirectMode ? `commit directly to ${prepared.plan.base}` : 'open a pull request';
+    await reply(`**Planned on ${prepared.plan.repo}** (base: ${prepared.plan.base}, mode: ${ghDirectMode ? 'direct' : 'pr'}):\n${prepared.preview}\n\nReply \`apply\` to ${how}, or \`cancel\`. This expires in 10 minutes.`);
     return true;
   }
   await reply('I couldn\'t work that out. Try rephrasing.');
