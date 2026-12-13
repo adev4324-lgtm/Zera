@@ -9655,7 +9655,7 @@ async function playMusicTrack(s: MusicSession, track: MusicTrack): Promise<void>
   try { s.proc?.kill('SIGKILL'); } catch { /* previous track already ended */ }
   const proc = spawn(ffmpegBinary, [
     '-reconnect', '1', '-reconnect_streamed', '1', '-i', track.audio,
-    '-analyze_duration', '0', '-loglevel', 'error', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
+    '-loglevel', 'error', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'
   ], { stdio: ['ignore', 'pipe', 'pipe'] });
   proc.on('error', (err: any) => console.warn('ffmpeg failed to start:', err));
   proc.stderr?.on('data', (d: Buffer) => console.warn('ffmpeg:', d.toString().slice(0, 300)));
