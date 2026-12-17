@@ -9693,8 +9693,17 @@ function wrapLines(text: string, maxChars: number): string[] {
   return lines;
 }
 
+// Keeps letters, digits and basic punctuation, so missing glyphs don't show as boxes.
+function cleanName(u: any): string {
+  const raw = String(u.displayName || u.username || 'user');
+  const cleaned = raw.replace(/[^\p{L}\p{N} ._-]/gu, '').replace(/\s+/g, ' ').trim();
+  return (cleaned || String(u.username || 'user').replace(/[^\p{L}\p{N} ._-]/gu, '') || 'user').slice(0, 18);
+}
+
 async function makeShipImage(a: any, b: any, score: number): Promise<Buffer> {
-  const W = 900, H = 460;
+  const W = 900, H = 560;
+  const R = 90;
+  const LX = 170, RX = W - 170; // avatar centres
   const c = canvasLib.createCanvas(W, H);
   const g = c.getContext('2d');
   const grad = g.createLinearGradient(0, 0, W, H);
@@ -9708,43 +9717,44 @@ async function makeShipImage(a: any, b: any, score: number): Promise<Buffer> {
       return await canvasLib.loadImage(Buffer.from(await res.arrayBuffer()));
     } catch { return null; }
   };
-  const circle = (img: any, x: number, y: number, r: number) => {
+  const circle = (img: any, cx: number, cy: number) => {
     g.save();
     g.beginPath();
-    g.arc(x + r, y + r, r, 0, Math.PI * 2);
+    g.arc(cx, cy, R, 0, Math.PI * 2);
     g.closePath();
     g.clip();
-    if (img) g.drawImage(img, x, y, r * 2, r * 2);
-    else { g.fillStyle = '#555'; g.fillRect(x, y, r * 2, r * 2); }
+    if (img) g.drawImage(img, cx - R, cy - R, R * 2, R * 2);
+    else { g.fillStyle = '#555'; g.fillRect(cx - R, cy - R, R * 2, R * 2); }
     g.restore();
     g.lineWidth = 6;
     g.strokeStyle = '#ffffff';
     g.beginPath();
-    g.arc(x + r, y + r, r, 0, Math.PI * 2);
+    g.arc(cx, cy, R, 0, Math.PI * 2);
     g.stroke();
   };
   const [ia, ib] = await Promise.all([loadAvatar(a), loadAvatar(b)]);
-  circle(ia, 110, 40, 95);
-  circle(ib, 695, 40, 95);
+  const TOP = 40, CY = TOP + R;
+  circle(ia, LX, CY);
+  circle(ib, RX, CY);
   g.textAlign = 'center';
   g.fillStyle = '#ffffff';
-  g.font = 'bold 30px sans-serif';
-  g.fillText(String(a.displayName || a.username).slice(0, 18), 205, 170);
-  g.fillText(String(b.displayName || b.username).slice(0, 18), 695, 170);
+  g.font = 'bold 28px sans-serif';
+  g.fillText(cleanName(a), LX, CY + R + 40);
+  g.fillText(cleanName(b), RX, CY + R + 40);
   g.fillStyle = '#ff4d6d';
-  g.font = 'bold 90px sans-serif';
-  g.fillText('♥', W / 2, 145);
-  const bx = 250, by = 225, bw = 400, bh = 34;
+  g.font = 'bold 84px sans-serif';
+  g.fillText('♥', W / 2, CY + 28);
+  const bx = 250, by = 300, bw = 400, bh = 30;
   g.fillStyle = '#ffffff40';
   g.fillRect(bx, by, bw, bh);
   g.fillStyle = '#ff4d6d';
-  g.fillRect(bx, by, (bw * score) / 100, bh);
+  g.fillRect(bx, by, Math.max(2, (bw * score) / 100), bh);
   g.fillStyle = '#ffffff';
-  g.font = 'bold 32px sans-serif';
-  g.fillText(`${score}%`, W / 2, by + bh + 42);
+  g.font = 'bold 30px sans-serif';
+  g.fillText(`${score}%`, W / 2, by + bh + 40);
   g.font = 'italic 24px sans-serif';
-  const quoteLines = (await loveQuote(score)).split('\n').flatMap(line => wrapLines(line, 52));
-  quoteLines.slice(0, 5).forEach((line, i) => g.fillText(line, W / 2, 330 + i * 32));
+  const quoteLines = loveQuote(score).split('\n').flatMap(line => wrapLines(line, 50));
+  quoteLines.slice(0, 5).forEach((line, i) => g.fillText(line, W / 2, 415 + i * 30));
   return c.toBuffer('image/png');
 }
 
