@@ -9860,8 +9860,12 @@ async function handleLoveMessage(message: any): Promise<boolean> {
   }
 
   if (cmd.startsWith('ship')) {
-    if (mentioned.length < 2) { await reply('Usage: `zera ship @user @user`'); return true; }
-    await sendShip(message, mentioned[0], mentioned[1]);
+    // Ship allows the author as one side (e.g. owner shipping themselves with a member).
+    const shipPeople = [...message.mentions.users.values()].filter((u: any) => !u.bot);
+    const uniq = shipPeople.filter((u: any, i: number, arr: any[]) => arr.findIndex((x: any) => x.id === u.id) === i);
+    if (uniq.length === 1 && uniq[0].id !== me) uniq.push(message.author);
+    if (uniq.length < 2 || uniq[0].id === uniq[1].id) { await reply('Usage: `zera ship @user @user` (or `zera ship @user` to ship with yourself)'); return true; }
+    await sendShip(message, uniq[0], uniq[1]);
     return true;
   }
 
