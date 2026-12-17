@@ -9607,6 +9607,271 @@ async function handleOwnerDm(message: any): Promise<boolean> {
   return true;
 }
 
+// ── Love: marriage, ship card, love meter ──
+// zera marry @user · zera divorce [@user] · zera open marriage [off] · zera ship @a @b · zera show my love
+// Hidden owner command: ?lovemeter <userId> <1-100> <userId>
+const LOVE_REQ_TTL_MS = 10 * 60 * 1000;
+type LoveState = { spouses: string[]; open: boolean };
+const loveCache = new Map<string, LoveState>();
+const loveRequests = new Set<string>();
+
+async function loveGet(uid: string): Promise<LoveState> {
+  if (loveCache.has(uid)) return loveCache.get(uid)!;
+  let state: LoveState = { spouses: [], open: false };
+  if (firestoreDb) {
+    try {
+      const snap: any = await getDoc(doc(firestoreDb, 'love', uid));
+      if (snap.exists()) state = { spouses: Array.isArray(snap.data().spouses) ? snap.data().spouses : [], open: !!snap.data().open };
+    } catch { /* treat as single */ }
+  }
+  loveCache.set(uid, state);
+  return state;
+}
+
+async function loveSave(uid: string, state: LoveState): Promise<void> {
+  loveCache.set(uid, state);
+  if (firestoreDb) await setDoc(doc(firestoreDb, 'love', uid), state).catch(() => {});
+}
+
+async function loveAddMarriage(a: string, b: string): Promise<void> {
+  const sa = await loveGet(a), sb = await loveGet(b);
+  if (!sa.spouses.includes(b)) sa.spouses.push(b);
+  if (!sb.spouses.includes(a)) sb.spouses.push(a);
+  await loveSave(a, sa);
+  await loveSave(b, sb);
+}
+
+async function loveRemoveMarriage(a: string, b: string): Promise<void> {
+  const sa = await loveGet(a), sb = await loveGet(b);
+  sa.spouses = sa.spouses.filter(x => x !== b);
+  sb.spouses = sb.spouses.filter(x => x !== a);
+  await loveSave(a, sa);
+  await loveSave(b, sb);
+}
+
+const pairKey = (a: string, b: string) => [a, b].sort().join('_');
+
+async function loveOverride(a: string, b: string): Promise<number | null> {
+  if (!firestoreDb) return null;
+  try {
+    const snap: any = await getDoc(doc(firestoreDb, 'love_override', pairKey(a, b)));
+    return snap.exists() ? Number(snap.data().score) : null;
+  } catch { return null; }
+}
+
+// Stable score for a pair, unless the owner set one with ?lovemeter.
+async function loveScore(a: string, b: string): Promise<number> {
+  const forced = await loveOverride(a, b);
+  if (forced !== null && forced >= 1 && forced <= 100) return forced;
+  let h = 0;
+  for (const c of pairKey(a, b)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return (h % 100) + 1;
+}
+
+const SHIP_QUOTES: Array<{ max: number; relation: string[]; next: string[] }> = [
+  { max: 20, relation: ['Maybe just friends. Stranger things have started from less.', 'The vibe is polite, not sparkly. Nothing wrong with that.'], next: ['Next step: a shared game night and see who laughs louder.', 'Next step: one honest conversation, no jokes, and see what happens.'] },
+  { max: 40, relation: ['There is a spark, but it is still shy.', 'Someone here is curious. Watch who keeps replying first.'], next: ['Next step: a late-night voice chat that goes longer than planned.', 'Next step: a playful challenge that makes them come back for more.'] },
+  { max: 60, relation: ['Good chemistry. Give it time and see where it goes.', 'Comfortable and easy to be around. That is how it starts.'], next: ['Next step: a shared playlist and a long chat about nothing.', 'Next step: a plan together, even a small one, and a yes.'] },
+  { max: 80, relation: ['Serious feelings in the air. One real moment could change everything.', 'They already notice each other more than they admit.'], next: ['Next step: a confession that makes the whole server go quiet.', 'Next step: a date, real or pretend, that becomes a habit.'] },
+  { max: 100, relation: ['Written in the stars. Something real could happen here.', 'Two hearts that match. Protect this one.'], next: ['Next step: a wedding in the voice channel and a bot that cries happy tears.', 'Next step: a forever ship and a stupid nickname that sticks.'] }
+];
+
+function loveQuote(score: number): string {
+  const band = SHIP_QUOTES.find(q => score <= q.max) || SHIP_QUOTES[SHIP_QUOTES.length - 1];
+  const pick = (arr: string[]) => arr[score % arr.length];
+  return `${pick(band.relation)}\n${pick(band.next)}`;
+}
+
+function wrapLines(text: string, maxChars: number): string[] {
+  const lines: string[] = [];
+  let cur = '';
+  for (const w of text.split(/\s+/)) {
+    if ((cur + ' ' + w).trim().length > maxChars) { lines.push(cur); cur = w; }
+    else cur = (cur + ' ' + w).trim();
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
+async function makeShipImage(a: any, b: any, score: number): Promise<Buffer> {
+  const W = 900, H = 460;
+  const c = canvasLib.createCanvas(W, H);
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, W, H);
+  grad.addColorStop(0, '#2b0a3d');
+  grad.addColorStop(1, '#8a1f4f');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, W, H);
+  const loadAvatar = async (u: any) => {
+    try {
+      const res = await fetch(u.displayAvatarURL({ extension: 'png', size: 256 }), { signal: AbortSignal.timeout(10_000) });
+      return await canvasLib.loadImage(Buffer.from(await res.arrayBuffer()));
+    } catch { return null; }
+  };
+  const circle = (img: any, x: number, y: number, r: number) => {
+    g.save();
+    g.beginPath();
+    g.arc(x + r, y + r, r, 0, Math.PI * 2);
+    g.closePath();
+    g.clip();
+    if (img) g.drawImage(img, x, y, r * 2, r * 2);
+    else { g.fillStyle = '#555'; g.fillRect(x, y, r * 2, r * 2); }
+    g.restore();
+    g.lineWidth = 6;
+    g.strokeStyle = '#ffffff';
+    g.beginPath();
+    g.arc(x + r, y + r, r, 0, Math.PI * 2);
+    g.stroke();
+  };
+  const [ia, ib] = await Promise.all([loadAvatar(a), loadAvatar(b)]);
+  circle(ia, 110, 40, 95);
+  circle(ib, 695, 40, 95);
+  g.textAlign = 'center';
+  g.fillStyle = '#ffffff';
+  g.font = 'bold 30px sans-serif';
+  g.fillText(String(a.displayName || a.username).slice(0, 18), 205, 170);
+  g.fillText(String(b.displayName || b.username).slice(0, 18), 695, 170);
+  g.fillStyle = '#ff4d6d';
+  g.font = 'bold 90px sans-serif';
+  g.fillText('♥', W / 2, 145);
+  const bx = 250, by = 225, bw = 400, bh = 34;
+  g.fillStyle = '#ffffff40';
+  g.fillRect(bx, by, bw, bh);
+  g.fillStyle = '#ff4d6d';
+  g.fillRect(bx, by, (bw * score) / 100, bh);
+  g.fillStyle = '#ffffff';
+  g.font = 'bold 32px sans-serif';
+  g.fillText(`${score}%`, W / 2, by + bh + 42);
+  g.font = 'italic 24px sans-serif';
+  const quoteLines = (await loveQuote(score)).split('\n').flatMap(line => wrapLines(line, 52));
+  quoteLines.slice(0, 5).forEach((line, i) => g.fillText(line, W / 2, 330 + i * 32));
+  return c.toBuffer('image/png');
+}
+
+async function sendShip(message: any, a: any, b: any): Promise<void> {
+  const score = await loveScore(a.id, b.id);
+  const png = await makeShipImage(a, b, score);
+  await message.reply({ files: [new AttachmentBuilder(png, { name: 'ship.png' })], allowedMentions: { parse: [] } }).catch(() => {});
+}
+
+// Sends a DM with Accept / Reject. Resolves true only if the target accepts in time.
+async function askInDm(target: any, text: string): Promise<boolean> {
+  const dm = await target.createDM().catch(() => null);
+  if (!dm) return false;
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('love_accept').setLabel('Accept').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('love_reject').setLabel('Reject').setStyle(ButtonStyle.Danger)
+  );
+  const sent: any = await dm.send({ content: text, components: [row] }).catch(() => null);
+  if (!sent) return false;
+  return await new Promise<boolean>(resolve => {
+    let answered = false;
+    const coll = sent.createMessageComponentCollector({ componentType: ComponentType.Button, time: LOVE_REQ_TTL_MS, max: 1 });
+    coll.on('collect', async (i: any) => {
+      answered = true;
+      const yes = i.customId === 'love_accept';
+      await i.update({ content: `${text}\n\n**${yes ? 'Accepted' : 'Rejected'}.**`, components: [] }).catch(() => {});
+      resolve(yes);
+    });
+    coll.on('end', async () => {
+      if (!answered) {
+        await sent.edit({ content: `${text}\n\n**Expired.**`, components: [] }).catch(() => {});
+        resolve(false);
+      }
+    });
+  });
+}
+
+async function handleLoveMessage(message: any): Promise<boolean> {
+  if (message.author.bot) return false;
+  const raw = String(message.content || '').trim();
+
+  // Hidden owner command, works anywhere the bot can read.
+  const lm = /^\?lovemeter\s+(\d{15,25})\s+(\d{1,3})\s+(\d{15,25})$/i.exec(raw);
+  if (lm) {
+    if (message.author.id !== process.env.BOT_OWNER_ID) return false;
+    const score = Number(lm[2]);
+    if (score < 1 || score > 100 || !firestoreDb) { await message.reply({ content: 'Score must be 1 to 100.', allowedMentions: { parse: [] } }).catch(() => {}); return true; }
+    await setDoc(doc(firestoreDb, 'love_override', pairKey(lm[1], lm[3])), { score }).catch(() => {});
+    await message.reply({ content: `💘 Love meter set to ${score}% for that pair.`, allowedMentions: { parse: [] } }).catch(() => {});
+    return true;
+  }
+
+  if (!message.guild || !/^zera\s/i.test(raw)) return false;
+  const cmd = raw.replace(/^zera\s+/i, '').toLowerCase();
+  const reply = (c: string) => message.reply({ content: c, allowedMentions: { parse: [] } }).catch(() => {});
+  const me = message.author.id;
+  const mentioned = [...message.mentions.users.values()].filter((u: any) => !u.bot && u.id !== me);
+
+  if (cmd.startsWith('marry')) {
+    const target = mentioned[0];
+    if (!target) { await reply('Usage: `zera marry @user`'); return true; }
+    const a = await loveGet(me), b = await loveGet(target.id);
+    if (a.spouses.length) { await reply('You are already married.'); return true; }
+    if (b.spouses.length && !b.open) { await reply(`${target.username} is already taken.`); return true; }
+    if (loveRequests.has(target.id)) { await reply(`${target.username} already has a pending request.`); return true; }
+    loveRequests.add(target.id);
+    try {
+      const yes = await askInDm(target, `💍 **${message.author.username}** wants to marry you. Do you accept?`);
+      if (yes) {
+        await loveAddMarriage(me, target.id);
+        await reply(`💒 **${message.author.username}** and **${target.username}** are now married!`);
+      } else {
+        await reply(`${target.username} did not accept the marriage request.`);
+      }
+    } finally { loveRequests.delete(target.id); }
+    return true;
+  }
+
+  if (cmd.startsWith('divorce')) {
+    const a = await loveGet(me);
+    if (!a.spouses.length) { await reply('You are not married.'); return true; }
+    if (a.spouses.length > 1 && !mentioned[0]) { await reply('You have more than one spouse. Say who: `zera divorce @user`'); return true; }
+    const spouseId = mentioned[0]?.id || a.spouses[0];
+    if (!a.spouses.includes(spouseId)) { await reply('You are not married to them.'); return true; }
+    const spouse = await client.users.fetch(spouseId).catch(() => null);
+    if (!spouse) { await reply('I could not find your spouse.'); return true; }
+    const yes = await askInDm(spouse, `💔 **${message.author.username}** wants a divorce. Do you accept?`);
+    if (yes) {
+      await loveRemoveMarriage(me, spouseId);
+      await reply(`📜 **${message.author.username}** and **${spouse.username}** are divorced.`);
+    } else {
+      await reply(`${spouse.username} did not accept the divorce request. You are still married.`);
+    }
+    return true;
+  }
+
+  if (cmd === 'open marriage' || cmd === 'open marriage off') {
+    const state = await loveGet(me);
+    state.open = cmd === 'open marriage';
+    await loveSave(me, state);
+    await reply(state.open ? '🔓 Open marriage is on. Others can ask to marry you.' : '🔒 Open marriage is off.');
+    return true;
+  }
+
+  if (cmd.startsWith('ship')) {
+    if (mentioned.length < 2) { await reply('Usage: `zera ship @user @user`'); return true; }
+    await sendShip(message, mentioned[0], mentioned[1]);
+    return true;
+  }
+
+  if (cmd === 'show my love') {
+    const snap: any = firestoreDb ? await getDocs(collection(firestoreDb, 'love')).catch(() => null) : null;
+    const taken = new Set<string>();
+    snap?.docs?.forEach((d: any) => {
+      const data = d.data();
+      if (Array.isArray(data.spouses) && data.spouses.length) taken.add(d.id);
+    });
+    const candidates = [...message.guild.members.cache.values()].filter((m: any) => !m.user.bot && m.id !== me && !taken.has(m.id));
+    if (!candidates.length) { await reply('I could not find anyone free right now.'); return true; }
+    const pick: any = candidates[Math.floor(Math.random() * candidates.length)];
+    await sendShip(message, message.author, pick.user);
+    return true;
+  }
+
+  return false;
+}
+
 // Message create handler
 client.on('messageCreate', async (message) => {
   if (isLocked(message.guild?.id)) return;
@@ -9617,11 +9882,13 @@ client.on('messageCreate', async (message) => {
     if (await handleMailDm(message)) return;
     if (await handleOwnerDm(message)) return;
     if (await handlePersonaDm(message)) return;
+    if (await handleLoveMessage(message)) return;
     if (await handleAppStatusDm(message)) return;
     if (await handleKeyFeedDm(message)) return;
     await handleCaptchaDm(message);
     return;
   }
+  if (await handleLoveMessage(message)) return;
   const bangText = bangCommandText(message);
   if (bangText) message = withContent(message, `z!${bangText}`);
   recordGuildMessage(message.guild.id, message.author.id);
