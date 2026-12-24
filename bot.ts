@@ -9659,13 +9659,11 @@ async function loveOverride(a: string, b: string): Promise<number | null> {
   } catch { return null; }
 }
 
-// Stable score for a pair, unless the owner set one with ?lovemeter.
+// Random 1-100 each time, unless the owner forced a score for that pair with ?lovemeter.
 async function loveScore(a: string, b: string): Promise<number> {
   const forced = await loveOverride(a, b);
   if (forced !== null && forced >= 1 && forced <= 100) return forced;
-  let h = 0;
-  for (const c of pairKey(a, b)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return (h % 100) + 1;
+  return Math.floor(Math.random() * 100) + 1;
 }
 
 const SHIP_QUOTES: Array<{ max: number; relation: string[]; next: string[] }> = [
@@ -9887,6 +9885,255 @@ async function handleLoveMessage(message: any): Promise<boolean> {
 }
 
 // Message create handler
+// ── Economy: Zems (virtual currency, no real money) ──
+// zera balance · zera daily · zera weekly · zera monthly · zera pay @user <amount> · zera richest
+const ECON_COL = 'economy';
+const ECON_DAY_MS = 86_400_000;
+const ECON_TZ_MS = 5.5 * 3_600_000; // Asia/Kolkata: day, week and month reset at IST midnight
+const ECON_PAY_TAX = 0.05;          // 5% of each payment is burned so Zems don't only inflate
+const ECON_PAY_MIN = 10;
+const ECON_HISTORY_MAX = 25;
+const fmtZ = (n: number) => `${Math.floor(n).toLocaleString('en-IN')} Zems`;
+
+type EconTx = { t: number; type: string; amount: number };
+type EconState = {
+  balance: number;
+  earned: number;
+  daily: { day: number; streak: number };
+  weekly: { week: number; streak: number };
+  monthly: { month: number };
+  history: EconTx[];
+};
+type EconKind = 'daily' | 'weekly' | 'monthly';
+
+const econEmpty = (): EconState => ({
+  balance: 0, earned: 0,
+  daily: { day: -9999, streak: 0 }, weekly: { week: -9999, streak: 0 }, monthly: { month: -9999 },
+  history: [],
+});
+
+// Period indexes in IST. Day 0 (1970-01-01) was a Thursday, so weeks start on Monday.
+function econPeriods(now = Date.now()) {
+  const ist = now + ECON_TZ_MS;
+  const day = Math.floor(ist / ECON_DAY_MS);
+  const week = Math.floor((day + 3) / 7);
+  const d = new Date(ist);
+  const month = d.getUTCFullYear() * 12 + d.getUTCMonth();
+  return { day, week, month };
+}
+
+// Daily: 200, +10 per streak day (max +290). Weekly: 1500, +100 per streak week (max +900). Monthly: 6000.
+const econReward = {
+  daily: (streak: number) => 200 + Math.min(streak - 1, 29) * 10,
+  weekly: (streak: number) => 1500 + Math.min(streak - 1, 9) * 100,
+  monthly: () => 6000,
+};
+
+// The UTC instant when this kind of claim is next available (IST midnight boundary).
+function econNextReset(kind: EconKind, now = Date.now()): number {
+  const p = econPeriods(now);
+  if (kind === 'daily') return (p.day + 1) * ECON_DAY_MS - ECON_TZ_MS;
+  if (kind === 'weekly') return (7 * (p.week + 1) - 3) * ECON_DAY_MS - ECON_TZ_MS;
+  const y = Math.floor((p.month + 1) / 12), m = (p.month + 1) % 12;
+  return Date.UTC(y, m, 1) - ECON_TZ_MS;
+}
+
+function econWait(ms: number): string {
+  const mins = Math.max(1, Math.ceil(ms / 60000));
+  const d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), m = mins % 60;
+  const parts: string[] = [];
+  if (d) parts.push(`${d}d`);
+  if (h) parts.push(`${h}h`);
+  parts.push(`${m}m`);
+  return parts.join(' ');
+}
+
+async function econRead(uid: string): Promise<EconState> {
+  const snap: any = await getDoc(doc(firestoreDb!, ECON_COL, uid));
+  return snap.exists() ? { ...econEmpty(), ...snap.data() } : econEmpty();
+}
+
+// Claims run in a Firestore transaction, so a double send or a race can never pay out twice.
+async function econClaim(uid: string, kind: EconKind): Promise<
+  | { ok: true; amount: number; balance: number; streak: number }
+  | { ok: false; wait: string; balance: number }> {
+  const ref = doc(firestoreDb!, ECON_COL, uid);
+  return await runTransaction(firestoreDb!, async (tx: any) => {
+    const snap = await tx.get(ref);
+    const s: EconState = snap.exists() ? { ...econEmpty(), ...snap.data() } : econEmpty();
+    const p = econPeriods();
+    let amount = 0, streak = 0;
+    if (kind === 'daily') {
+      if (s.daily.day === p.day) return { ok: false as const, wait: econWait(econNextReset('daily') - Date.now()), balance: s.balance };
+      streak = s.daily.day === p.day - 1 ? s.daily.streak + 1 : 1;
+      amount = econReward.daily(streak);
+      s.daily = { day: p.day, streak };
+    } else if (kind === 'weekly') {
+      if (s.weekly.week === p.week) return { ok: false as const, wait: econWait(econNextReset('weekly') - Date.now()), balance: s.balance };
+      streak = s.weekly.week === p.week - 1 ? s.weekly.streak + 1 : 1;
+      amount = econReward.weekly(streak);
+      s.weekly = { week: p.week, streak };
+    } else {
+      if (s.monthly.month === p.month) return { ok: false as const, wait: econWait(econNextReset('monthly') - Date.now()), balance: s.balance };
+      amount = econReward.monthly();
+      s.monthly = { month: p.month };
+    }
+    s.balance += amount;
+    s.earned += amount;
+    s.history = [{ t: Date.now(), type: kind, amount }, ...(s.history || [])].slice(0, ECON_HISTORY_MAX);
+    tx.set(ref, s);
+    return { ok: true as const, amount, balance: s.balance, streak };
+  });
+}
+
+async function econPay(fromId: string, toId: string, amount: number): Promise<
+  | { ok: true; received: number; tax: number; balance: number }
+  | { ok: false; msg: string }> {
+  const fromRef = doc(firestoreDb!, ECON_COL, fromId);
+  const toRef = doc(firestoreDb!, ECON_COL, toId);
+  return await runTransaction(firestoreDb!, async (tx: any) => {
+    const fs = await tx.get(fromRef);
+    const ts = await tx.get(toRef);
+    const from: EconState = fs.exists() ? { ...econEmpty(), ...fs.data() } : econEmpty();
+    const to: EconState = ts.exists() ? { ...econEmpty(), ...ts.data() } : econEmpty();
+    if (from.balance < amount) return { ok: false as const, msg: `You only have ${fmtZ(from.balance)}.` };
+    const tax = Math.floor(amount * ECON_PAY_TAX);
+    const received = amount - tax;
+    const now = Date.now();
+    from.balance -= amount;
+    to.balance += received;
+    to.earned += received;
+    from.history = [{ t: now, type: 'pay_sent', amount: -amount }, ...(from.history || [])].slice(0, ECON_HISTORY_MAX);
+    to.history = [{ t: now, type: 'pay_received', amount: received }, ...(to.history || [])].slice(0, ECON_HISTORY_MAX);
+    tx.set(fromRef, from);
+    tx.set(toRef, to);
+    return { ok: true as const, received, tax, balance: from.balance };
+  });
+}
+
+async function econTop(n = 10): Promise<Array<{ id: string; balance: number }>> {
+  const snap: any = await getDocs(collection(firestoreDb!, ECON_COL));
+  return snap.docs
+    .map((d: any) => ({ id: d.id, balance: Number(d.data().balance) || 0 }))
+    .filter((x: any) => x.balance > 0)
+    .sort((a: any, b: any) => b.balance - a.balance)
+    .slice(0, n);
+}
+
+async function handleEconomyMessage(message: any): Promise<boolean> {
+  if (message.author.bot) return false;
+  const raw = String(message.content || '').trim();
+  if (!/^zera\s/i.test(raw)) return false;
+  const cmd = raw.replace(/^zera\s+/i, '').trim();
+  const lower = cmd.toLowerCase();
+  const reply = (c: string) => message.reply({ content: c, allowedMentions: { parse: [] } }).catch(() => {});
+  const uid: string = message.author.id;
+
+  const payM = /^pay\s+<@!?(\d{17,20})>\s+(\d+)$/i.exec(cmd);
+  const known = ['balance', 'bal', 'wallet', 'daily', 'weekly', 'monthly', 'richest'];
+  if (!payM && !known.includes(lower) && !/^pay\b/i.test(cmd)) return false;
+
+  if (!firestoreDb) {
+    await reply('💤 The economy needs Firestore, which is not set up, so nothing was saved.');
+    return true;
+  }
+
+  if (lower === 'balance' || lower === 'bal' || lower === 'wallet') {
+    const s = await econRead(uid);
+    await reply(`💰 You have **${fmtZ(s.balance)}**.`);
+    return true;
+  }
+
+  if (lower === 'daily' || lower === 'weekly' || lower === 'monthly') {
+    const kind = lower as EconKind;
+    const r = await econClaim(uid, kind);
+    if (!r.ok) {
+      await reply(`⏳ Your **${kind}** reward is not ready. Next one in **${r.wait}**. Balance: ${fmtZ(r.balance)}.`);
+      return true;
+    }
+    const unit = kind === 'daily' ? 'day' : 'week';
+    const streakTxt = kind === 'monthly' ? '' : ` · streak: ${r.streak} ${unit}${r.streak === 1 ? '' : 's'}`;
+    const title = kind[0].toUpperCase() + kind.slice(1);
+    await reply(`🎁 **${title}** reward: +${fmtZ(r.amount)}${streakTxt}\nBalance: **${fmtZ(r.balance)}**`);
+    return true;
+  }
+
+  if (lower === 'richest') {
+    const top = await econTop(10);
+    if (!top.length) { await reply('Nobody has Zems yet. Try `zera daily`.'); return true; }
+    const lines = await Promise.all(top.map(async (row, i) => {
+      const u: any = await client.users.fetch(row.id).catch(() => null);
+      return `${i + 1}. ${u ? u.username : `<@${row.id}>`} — ${fmtZ(row.balance)}`;
+    }));
+    await message.reply({ content: `🏆 **Richest in Zems**\n${lines.join('\n')}`, allowedMentions: { parse: [] } }).catch(() => {});
+    return true;
+  }
+
+  if (payM) {
+    const toId = payM[1];
+    const amount = Number(payM[2]);
+    if (toId === uid) { await reply("You can't pay yourself."); return true; }
+    const target: any = await client.users.fetch(toId).catch(() => null);
+    if (!target || target.bot) { await reply("That user can't receive Zems."); return true; }
+    if (!Number.isSafeInteger(amount) || amount < ECON_PAY_MIN) {
+      await reply(`Minimum payment is ${ECON_PAY_MIN} Zems. Usage: \`zera pay @user 100\``);
+      return true;
+    }
+    const r = await econPay(uid, toId, amount);
+    if (!r.ok) { await reply(`❌ ${r.msg}`); return true; }
+    await reply(`💸 Sent **${fmtZ(amount)}** to ${target.username}. They got ${fmtZ(r.received)} (${fmtZ(r.tax)} burned as tax).\nYour balance: **${fmtZ(r.balance)}**`);
+    return true;
+  }
+
+  await reply('Usage: `zera pay @user <amount>` (minimum 10 Zems)');
+  return true;
+}
+
+// ── "Who made you?": a freshly worded sentence each time, from a fixed set of facts ──
+const CREATOR_Q_RE = /\bwho\b[^?.!]{0,40}\b(made|create[ds]?|built|developed|designed|coded|maker)\b|\b(your|ur)\s+(creator|owner|developer|maker|dev)\b/i;
+
+function creatorFallback(name: string): string {
+  const variants = [
+    `I was made by **${name}**, a Discord staff member, one of the best developers around, one of the amazing designers, a good husband, and very funny.`,
+    `My creator is **${name}**: Discord staff, a top-tier developer, an amazing designer, a good husband, and funny too.`,
+    `**${name}** built me. They're Discord staff, one of the best developers, one of the amazing designers, a good husband, and funny.`,
+  ];
+  return variants[Math.floor(Math.random() * variants.length)];
+}
+
+async function creatorSentence(name: string): Promise<string> {
+  const styles = ['warm and casual', 'proud and hyped', 'playful and a little teasing', 'short and punchy', 'sincere with a joke'];
+  const style = styles[Math.floor(Math.random() * styles.length)];
+  try {
+    const data: any = await orCall('text', {
+      temperature: 1.0,
+      max_tokens: 120,
+      messages: [
+        { role: 'system', content: "You are Zera, a Discord bot. Reply in English with ONE or TWO short sentences, first person, introducing your creator. Use only these facts about the creator and invent nothing else: Discord staff; one of the best developers; one of the amazing designers; a good husband; funny. Bold the creator's name. No quotes, no lists, no emojis." },
+        { role: 'user', content: `Creator name: ${name}. Tone: ${style}. Write a new sentence, not a stock phrasing.` }
+      ]
+    }, 6000);
+    const text = String(data?.choices?.[0]?.message?.content || '').trim().replace(/^["']|["']$/g, '');
+    if (text && text.length <= 400 && text.includes(name)) return text;
+  } catch { /* fall through to a template */ }
+  return creatorFallback(name);
+}
+
+async function handleCreatorMessage(message: any): Promise<boolean> {
+  if (message.author.bot) return false;
+  const raw = String(message.content || '').trim();
+  const addressed = !message.guild || !!message.mentions?.has?.(client.user!.id) || /^zera\b/i.test(raw);
+  if (!addressed || !CREATOR_Q_RE.test(raw)) return false;
+  const name = (process.env.BOT_CREATOR_NAME || '').trim();
+  if (!name) {
+    await message.reply({ content: "My creator's name isn't set yet. The bot owner needs to set `BOT_CREATOR_NAME`.", allowedMentions: { parse: [] } }).catch(() => {});
+    return true;
+  }
+  const sentence = await creatorSentence(name);
+  await message.reply({ content: sentence.slice(0, 1900), allowedMentions: { parse: [] } }).catch(() => {});
+  return true;
+}
+
 client.on('messageCreate', async (message) => {
   if (isLocked(message.guild?.id)) return;
   aiScope.enterWith({ guildId: message.guild?.id ?? null });
@@ -9897,12 +10144,16 @@ client.on('messageCreate', async (message) => {
     if (await handleOwnerDm(message)) return;
     if (await handlePersonaDm(message)) return;
     if (await handleLoveMessage(message)) return;
+    if (await handleEconomyMessage(message)) return;
+    if (await handleCreatorMessage(message)) return;
     if (await handleAppStatusDm(message)) return;
     if (await handleKeyFeedDm(message)) return;
     await handleCaptchaDm(message);
     return;
   }
   if (await handleLoveMessage(message)) return;
+  if (await handleEconomyMessage(message)) return;
+  if (await handleCreatorMessage(message)) return;
   const bangText = bangCommandText(message);
   if (bangText) message = withContent(message, `z!${bangText}`);
   recordGuildMessage(message.guild.id, message.author.id);
@@ -9918,7 +10169,9 @@ client.on('messageCreate', async (message) => {
     return;
   }
   // "zera kill @user", "zera hug @user" and "zera kiss @user" send an anime GIF
-  const zera = String(message.content || '').trim().match(/^zera\s+(kill|hug|kiss)\s+<@!?(\d{17,20})>/i);
+  // Accepts "zera kill @user" and "@zera kill @user" (real bot mention), so the AI admin path never takes "kill" as a ban.
+  const zeraPrefix = `(?:zera|<@!?${client.user?.id ?? '0'}>)`;
+  const zera = String(message.content || '').trim().match(new RegExp(`^${zeraPrefix}\\s+(kill|hug|kiss)\\s+<@!?(\\d{17,20})>`, 'i'));
   if (zera) { await sendZeraAction(message, zera[1].toLowerCase(), zera[2]); return; }
   // "z.m" and "z.m @user": message statistics card
   if (/^z\.m(\s+<@!?\d{17,20}>)?$/i.test(String(message.content || '').trim()) && message.guild) {
