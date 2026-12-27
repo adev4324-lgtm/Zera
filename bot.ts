@@ -9876,9 +9876,12 @@ async function handleLoveMessage(message: any): Promise<boolean> {
     const uniq = shipPeople.filter((u: any, i: number, arr: any[]) => arr.findIndex((x: any) => x.id === u.id) === i);
     if (uniq.length === 1 && uniq[0].id !== me) uniq.push(message.author);
     if (uniq.length < 2 || uniq[0].id === uniq[1].id) { await reply('Usage: `zera ship @user @user` (or `zera ship @user` to ship with yourself)'); return true; }
-    // Married people can't be shipped with anyone.
+    // A married person can't be shipped with anyone except their own spouse (so couples can be shipped together).
+    const [p1, p2] = [uniq[0], uniq[1]];
+    const s1 = await loveGet(p1.id), s2 = await loveGet(p2.id);
     const marriedNames: string[] = [];
-    for (const p of [uniq[0], uniq[1]]) { if ((await loveGet(p.id)).spouses.length) marriedNames.push(p.username); }
+    if (s1.spouses.some((x: string) => x !== p2.id)) marriedNames.push(p1.username);
+    if (s2.spouses.some((x: string) => x !== p1.id)) marriedNames.push(p2.username);
     if (marriedNames.length) {
       await reply(`💔 ${marriedNames.join(' and ')} ${marriedNames.length > 1 ? 'are' : 'is'} married, so I can't ship them.`);
       return true;
