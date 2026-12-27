@@ -335,7 +335,12 @@ async function registerSlashCommands(): Promise<void> {
   try {
     await client.application?.commands.set([
       ...SLASH_DEFS,
-      { name: 'botreply', description: 'Server owner: when a user is pinged, the bot replies with your message', options: [
+      { name: 'botreplycustom', description: 'Server owner: when user1 pings user2, the bot replies with your message', options: [
+        { name: 'user1', description: 'The user who pings', type: 6, required: true },
+        { name: 'user2', description: 'The user being pinged', type: 6, required: true },
+        { name: 'message', description: 'Reply text, or "off" to remove it', type: 3, required: true, max_length: 500 }
+      ] },
+      { name: 'botreply',description: 'Server owner: when a user is pinged, the bot replies with your message', options: [
         { name: 'message', description: 'Reply text, or "off" to remove it', type: 3, required: true, max_length: 500 },
         { name: 'user', description: 'The user to watch for pings', type: 6, required: true }
       ] },
@@ -2222,6 +2227,7 @@ client.on('interactionCreate', async (interaction: any) => {
       if (interaction.commandName === 'ping' || interaction.commandName === 'sync') await handleCoreSlash(interaction);
       else if (SLASH_RUN_NAMES.has(interaction.commandName)) await handleGenericSlash(interaction);
       else if (interaction.commandName === 'botreply') await handleBotReplySlash(interaction);
+      else if (interaction.commandName === 'botreplycustom') await handleBotReplyCustomSlash(interaction);
       else await handleSlashCommand(interaction);
     } catch (e: any) { console.error('Slash command error:', e.message); }
     return;
@@ -9937,6 +9943,7 @@ type EconState = {
   weekly: { week: number; streak: number };
   monthly: { month: number };
   history: EconTx[];
+  gamble?: { day: number; lost: number };
 };
 type EconKind = 'daily' | 'weekly' | 'monthly';
 
@@ -10219,21 +10226,50 @@ async function tickMarriageCongrats(): Promise<void> {
 const BOTREPLY_COOLDOWN_MS = 30_000;
 const botReplyCooldown = new Map<string, number>();
 const botReplyKey = (guildId: string, userId: string) => `${guildId}_${userId}`;
+const botReplyPairKey = (guildId: string, fromId: string, userId: string) => `${guildId}_${fromId}_${userId}`;
 
 async function botReplyOnPing(message: any): Promise<void> {
   if (message.author.bot || !message.guild || !firestoreDb) return;
-  const targets = [...message.mentions.users.values()].filter((u: any) => !u.bot && u.id !== message.author.id);
+  // Only a real ping counts. Replying to someone auto-adds them to mentions, but their <@id> is not in the text.
+  const content = String(message.content || '');
+  const targets = [...message.mentions.users.values()].filter((u: any) =>
+    !u.bot && u.id !== message.author.id && new RegExp(`<@!?${u.id}>`).test(content));
   for (const t of targets) {
-    const key = botReplyKey(message.guild.id, t.id);
-    if (Date.now() - (botReplyCooldown.get(key) || 0) < BOTREPLY_COOLDOWN_MS) continue;
-    const snap: any = await getDoc(doc(firestoreDb, 'botreply', key)).catch(() => null);
-    if (!snap?.exists?.()) continue;
-    const text = String(snap.data().message || '').slice(0, 1900);
-    if (!text) continue;
-    botReplyCooldown.set(key, Date.now());
-    await message.reply({ content: text, allowedMentions: { parse: [] } }).catch(() => {});
+    // A pair rule (/botreplycustom: author pings target) wins over the single-user rule (/botreply).
+    const pairKey = botReplyPairKey(message.guild.id, message.author.id, t.id);
+    const soloKey = botReplyKey(message.guild.id, t.id);
+    for (const [collectionName, key] of [['botreplycustom', pairKey], ['botreply', soloKey]] as const) {
+      if (Date.now() - (botReplyCooldown.get(key) || 0) < BOTREPLY_COOLDOWN_MS) continue;
+      const snap: any = await getDoc(doc(firestoreDb, collectionName, key)).catch(() => null);
+      if (!snap?.exists?.()) continue;
+      const text = String(snap.data().message || '').slice(0, 1900);
+      if (!text) continue;
+      botReplyCooldown.set(key, Date.now());
+      await message.reply({ content: text, allowedMentions: { parse: [] } }).catch(() => {});
+      return;
+    }
+  }
+}
+
+// /botreplycustom user1 user2 message: when user1 pings user2 in this server, the bot replies with your message.
+async function handleBotReplyCustomSlash(interaction: any): Promise<void> {
+  const reply = (content: string) => interaction.reply({ content, ephemeral: true }).catch(() => {});
+  if (!interaction.guild) { await reply('Use this inside a server.'); return; }
+  if (interaction.user.id !== interaction.guild.ownerId) { await reply('🔒 Only the server owner can use this.'); return; }
+  if (!firestoreDb) { await reply('💤 Firestore is not set up, so nothing was saved.'); return; }
+  const user1 = interaction.options.getUser('user1', true);
+  const user2 = interaction.options.getUser('user2', true);
+  if (user1.id === user2.id) { await reply('user1 and user2 must be different people.'); return; }
+  const text = String(interaction.options.getString('message', true) || '').trim();
+  const ref = doc(firestoreDb, 'botreplycustom', botReplyPairKey(interaction.guild.id, user1.id, user2.id));
+  if (text.toLowerCase() === 'off') {
+    await deleteDoc(ref).catch(() => {});
+    await reply(`✅ Removed the custom reply for <@${user1.id}> pinging <@${user2.id}>.`);
     return;
   }
+  if (!text || text.length > 500) { await reply('The message must be 1 to 500 characters (or `off` to remove it).'); return; }
+  await setDoc(ref, { guildId: interaction.guild.id, fromId: user1.id, userId: user2.id, message: text, by: interaction.user.id, updatedAt: Date.now() });
+  await reply(`✅ When <@${user1.id}> pings <@${user2.id}>, I will reply: ${text}`);
 }
 
 async function handleBotReplySlash(interaction: any): Promise<void> {
@@ -10254,6 +10290,211 @@ async function handleBotReplySlash(interaction: any): Promise<void> {
   await reply(`✅ When <@${user.id}> is pinged, I will reply: ${text}`);
 }
 
+// ── Gambling: Zems only, no real money ──
+// zera coin <bet> heads|tails · zera dice <bet> <1-6> · zera slots <bet> · zera blackjack <bet>
+const GAMBLE_MIN = 10;
+const GAMBLE_MAX = 5000;
+const GAMBLE_DAILY_LOSS_CAP = 3000;
+const GAMBLE_COOLDOWN_MS = 5000;
+const gambleBusy = new Set<string>();
+const gambleLastAt = new Map<string, number>();
+
+// Takes the stake out of the wallet before a round. Refuses if over the daily loss cap.
+async function econStake(uid: string, stake: number): Promise<{ ok: true; balance: number } | { ok: false; msg: string }> {
+  const ref = doc(firestoreDb!, ECON_COL, uid);
+  return await runTransaction(firestoreDb!, async (tx: any) => {
+    const snap = await tx.get(ref);
+    const s: EconState = snap.exists() ? { ...econEmpty(), ...snap.data() } : econEmpty();
+    const p = econPeriods();
+    const lostToday = s.gamble && s.gamble.day === p.day ? s.gamble.lost : 0;
+    if (lostToday >= GAMBLE_DAILY_LOSS_CAP) return { ok: false as const, msg: `You hit today's gambling loss limit (${fmtZ(GAMBLE_DAILY_LOSS_CAP)}). It resets at midnight IST.` };
+    if (s.balance < stake) return { ok: false as const, msg: `You only have ${fmtZ(s.balance)}.` };
+    s.balance -= stake;
+    tx.set(ref, s);
+    return { ok: true as const, balance: s.balance };
+  });
+}
+
+// Pays out a round (payout includes the returned stake, 0 for a loss) and tracks today's net loss.
+async function econSettle(uid: string, stake: number, payout: number, game: string): Promise<number> {
+  const ref = doc(firestoreDb!, ECON_COL, uid);
+  return await runTransaction(firestoreDb!, async (tx: any) => {
+    const snap = await tx.get(ref);
+    const s: EconState = snap.exists() ? { ...econEmpty(), ...snap.data() } : econEmpty();
+    const p = econPeriods();
+    const net = payout - stake;
+    s.balance += payout;
+    if (net > 0) s.earned += net;
+    if (net < 0) {
+      const lost = s.gamble && s.gamble.day === p.day ? s.gamble.lost : 0;
+      s.gamble = { day: p.day, lost: lost - net };
+    }
+    if (net !== 0) s.history = [{ t: Date.now(), type: `game_${game}`, amount: net }, ...(s.history || [])].slice(0, ECON_HISTORY_MAX);
+    tx.set(ref, s);
+    return s.balance;
+  });
+}
+
+// Validates the bet, checks cooldown, and takes the stake. Returns the stake, or null after replying with the reason.
+async function gambleStart(message: any, uid: string, amountStr: string): Promise<number | null> {
+  const reply = (c: string) => message.reply({ content: c, allowedMentions: { parse: [] } }).catch(() => {});
+  if (gambleBusy.has(uid)) { await reply('Finish your current game first.'); return null; }
+  const wait = GAMBLE_COOLDOWN_MS - (Date.now() - (gambleLastAt.get(uid) || 0));
+  if (wait > 0) { await reply(`Slow down. Try again in ${Math.ceil(wait / 1000)}s.`); return null; }
+  const stake = Number(amountStr);
+  if (!Number.isSafeInteger(stake) || stake < GAMBLE_MIN || stake > GAMBLE_MAX) {
+    await reply(`Bet must be between ${GAMBLE_MIN} and ${GAMBLE_MAX} Zems.`);
+    return null;
+  }
+  const r = await econStake(uid, stake);
+  if (!r.ok) { await reply(`❌ ${r.msg}`); return null; }
+  gambleBusy.add(uid);
+  gambleLastAt.set(uid, Date.now());
+  return stake;
+}
+
+// Slots: weights add up to 100. Payouts are the multiplier on top of the stake.
+const SLOT_SYMS = [
+  { e: '🍒', w: 30, pay: 4 },
+  { e: '🍋', w: 25, pay: 6 },
+  { e: '🔔', w: 20, pay: 12 },
+  { e: '💎', w: 15, pay: 22 },
+  { e: '7️⃣', w: 10, pay: 60 },
+];
+function slotSpin() {
+  let r = Math.random() * 100;
+  for (const s of SLOT_SYMS) { r -= s.w; if (r < 0) return s; }
+  return SLOT_SYMS[0];
+}
+
+// Blackjack: dealer stands on 17, blackjack pays 3:2, ties return the stake. Cards are drawn with replacement.
+const BJ_LABEL = ['', 'A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+const bjDraw = () => Math.floor(Math.random() * 13) + 1;
+function bjValue(cards: number[]): number {
+  let total = 0, aces = 0;
+  for (const c of cards) { if (c === 1) { aces++; total += 11; } else total += Math.min(c, 10); }
+  while (total > 21 && aces > 0) { total -= 10; aces--; }
+  return total;
+}
+
+async function playBlackjack(message: any, uid: string, stake: number, settle: (payout: number) => Promise<number>): Promise<void> {
+  const player = [bjDraw(), bjDraw()];
+  const dealer = [bjDraw(), bjDraw()];
+  const show = (hand: number[], hideSecond: boolean) => hand.map((c, i) => (hideSecond && i === 1 ? '?' : BJ_LABEL[c])).join(' ');
+  const render = (hideDealer: boolean, status: string) =>
+    `🃏 **Blackjack** · bet ${fmtZ(stake)}\nYou: ${show(player, false)} (**${bjValue(player)}**)\nDealer: ${show(dealer, hideDealer)}${hideDealer ? '' : ` (**${bjValue(dealer)}**)`}\n${status}`;
+  const finish = async (payout: number, status: string, base: string) => {
+    const balance = await settle(payout);
+    await message.reply({ content: `${base}\n${status}\nBalance: **${fmtZ(balance)}**`, allowedMentions: { parse: [] } }).catch(() => {});
+  };
+  const pBJ = bjValue(player) === 21, dBJ = bjValue(dealer) === 21;
+  if (pBJ || dBJ) {
+    const payout = pBJ && dBJ ? stake : pBJ ? stake + Math.floor(stake * 1.5) : 0;
+    const status = pBJ && dBJ ? '🤝 Both blackjack. Push.' : pBJ ? '🎉 Blackjack! Paid 3:2.' : '❌ Dealer blackjack.';
+    await finish(payout, status, render(false, ''));
+    return;
+  }
+
+  const row = () => new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder().setCustomId(`bj_hit_${uid}`).setLabel('Hit').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId(`bj_stand_${uid}`).setLabel('Stand').setStyle(ButtonStyle.Secondary),
+  );
+  const sent: any = await message.reply({ content: render(true, 'Hit or stand?'), components: [row()], allowedMentions: { parse: [] } });
+  const coll = sent.createMessageComponentCollector({ componentType: ComponentType.Button, time: 60_000 });
+  coll.on('collect', async (i: any) => {
+    if (i.user.id !== uid) { await i.reply({ content: 'This is not your hand.', ephemeral: true }).catch(() => {}); return; }
+    if (i.customId.startsWith('bj_hit')) {
+      player.push(bjDraw());
+      if (bjValue(player) > 21) { await i.update({ content: render(true, '💥 Bust.'), components: [] }).catch(() => {}); coll.stop('bust'); return; }
+      await i.update({ content: render(true, 'Hit or stand?'), components: [row()] }).catch(() => {});
+    } else {
+      await i.deferUpdate().catch(() => {});
+      coll.stop('stand');
+    }
+  });
+  // Hold the game lock until this hand is fully settled.
+  await new Promise<void>((resolveHand) => coll.on('end', async (_c: any, reason: string) => {
+    let payout = 0, status: string;
+    if (reason === 'bust') {
+      status = '❌ You busted.';
+    } else {
+      while (bjValue(dealer) < 17) dealer.push(bjDraw());
+      const pv = bjValue(player), dv = bjValue(dealer);
+      const timeout = reason === 'time' ? "⏱️ Time's up, standing. " : '';
+      if (dv > 21 || pv > dv) { payout = stake * 2; status = `${timeout}✅ You win ${fmtZ(stake)}.`; }
+      else if (pv === dv) { payout = stake; status = `${timeout}🤝 Push. Stake returned.`; }
+      else { status = `${timeout}❌ Dealer wins.`; }
+    }
+    const balance = await settle(payout);
+    await sent.edit({ content: `${render(false, status)}\nBalance: **${fmtZ(balance)}**`, components: [] }).catch(() => {});
+    resolveHand();
+  }));
+}
+
+async function handleGambleMessage(message: any): Promise<boolean> {
+  if (message.author.bot) return false;
+  const raw = String(message.content || '').trim();
+  const m = /^zera\s+(coin|dice|slots|blackjack|bj)\b\s*(.*)$/i.exec(raw);
+  if (!m) return false;
+  const game = m[1].toLowerCase() === 'bj' ? 'blackjack' : m[1].toLowerCase();
+  const args = m[2].trim();
+  const reply = (c: string) => message.reply({ content: c, allowedMentions: { parse: [] } }).catch(() => {});
+  const uid: string = message.author.id;
+
+  const parsed: { coin?: RegExpExecArray | null; dice?: RegExpExecArray | null; num?: RegExpExecArray | null } = {};
+  let amount = '', guess = '';
+  if (game === 'coin') {
+    parsed.coin = /^(\d+)\s+(heads?|tails?|h|t)$/i.exec(args);
+    if (parsed.coin) { amount = parsed.coin[1]; guess = parsed.coin[2].toLowerCase().startsWith('h') ? 'heads' : 'tails'; }
+    else { await reply('Usage: `zera coin <bet> heads|tails`'); return true; }
+  } else if (game === 'dice') {
+    parsed.dice = /^(\d+)\s+([1-6])$/.exec(args);
+    if (parsed.dice) { amount = parsed.dice[1]; guess = parsed.dice[2]; }
+    else { await reply('Usage: `zera dice <bet> <1-6>`. Pays 4.8x on a correct guess.'); return true; }
+  } else {
+    parsed.num = /^(\d+)$/.exec(args);
+    if (parsed.num) amount = parsed.num[1];
+    else { await reply(`Usage: \`zera ${game === 'blackjack' ? 'blackjack' : game} <bet>\``); return true; }
+  }
+
+  if (!firestoreDb) { await reply('💤 Gambling needs Firestore, which is not set up, so nothing was saved.'); return true; }
+  const stake = await gambleStart(message, uid, amount);
+  if (stake === null) return true;
+
+  try {
+    if (game === 'blackjack') {
+      await playBlackjack(message, uid, stake, (payout) => econSettle(uid, stake, payout, 'blackjack'));
+      return true;
+    }
+    let payout = 0, text = '';
+    if (game === 'coin') {
+      const result = Math.random() < 0.5 ? 'heads' : 'tails';
+      const win = result === guess;
+      payout = win ? stake + Math.floor(stake * 0.9) : 0;
+      text = `🪙 It landed on **${result}**. ${win ? `✅ You win ${fmtZ(payout - stake)}.` : `❌ You lose ${fmtZ(stake)}.`}`;
+    } else if (game === 'dice') {
+      const roll = Math.floor(Math.random() * 6) + 1;
+      const win = String(roll) === guess;
+      payout = win ? stake + Math.floor(stake * 4.8) : 0;
+      text = `🎲 Rolled **${roll}**. ${win ? `✅ You win ${fmtZ(payout - stake)}.` : `❌ You lose ${fmtZ(stake)}.`}`;
+    } else {
+      const reels = [slotSpin(), slotSpin(), slotSpin()];
+      const cherries = reels.filter(r => r.e === '🍒').length;
+      let mult = 0;
+      if (reels[0].e === reels[1].e && reels[1].e === reels[2].e) mult = reels[0].pay;
+      else if (cherries === 2) mult = 1.5;
+      payout = mult > 0 ? stake + Math.floor(stake * mult) : 0;
+      const shown = reels.map(r => r.e).join(' ');
+      text = mult > 0 ? `🎰 ${shown}\n✅ Win ${fmtZ(payout - stake)}.` : `🎰 ${shown}\n❌ No win. You lose ${fmtZ(stake)}.`;
+    }
+    const balance = await econSettle(uid, stake, payout, game);
+    await reply(`${text}\nBalance: **${fmtZ(balance)}**`);
+    return true;
+  } finally {
+    gambleBusy.delete(uid);
+  }
+}
+
 client.on('messageCreate', async (message) => {
   if (isLocked(message.guild?.id)) return;
   aiScope.enterWith({ guildId: message.guild?.id ?? null });
@@ -10265,6 +10506,7 @@ client.on('messageCreate', async (message) => {
     if (await handlePersonaDm(message)) return;
     if (await handleLoveMessage(message)) return;
     if (await handleEconomyMessage(message)) return;
+    if (await handleGambleMessage(message)) return;
     if (await handleCreatorMessage(message)) return;
     if (await handleAppStatusDm(message)) return;
     if (await handleKeyFeedDm(message)) return;
@@ -10273,6 +10515,7 @@ client.on('messageCreate', async (message) => {
   }
   if (await handleLoveMessage(message)) return;
   if (await handleEconomyMessage(message)) return;
+  if (await handleGambleMessage(message)) return;
   if (await handleCreatorMessage(message)) return;
   const bangText = bangCommandText(message);
   if (bangText) message = withContent(message, `z!${bangText}`);
