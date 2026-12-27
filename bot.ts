@@ -325,6 +325,8 @@ client.once('clientReady', async () => {
   setInterval(() => void applyZeraProfile(), 30 * 60_000);
   setInterval(() => void flushMessageStats(), 2 * 60_000);
   setInterval(() => void runReminders(), 20_000);
+  setTimeout(() => void tickMarriageCongrats(), 90_000);
+  setInterval(() => void tickMarriageCongrats(), 30 * 60_000);
 
   await registerSlashCommands();
 });
@@ -333,6 +335,10 @@ async function registerSlashCommands(): Promise<void> {
   try {
     await client.application?.commands.set([
       ...SLASH_DEFS,
+      { name: 'botreply', description: 'Server owner: when a user is pinged, the bot replies with your message', options: [
+        { name: 'message', description: 'Reply text, or "off" to remove it', type: 3, required: true, max_length: 500 },
+        { name: 'user', description: 'The user to watch for pings', type: 6, required: true }
+      ] },
       { name: 'ping', description: 'Check bot latency and Discord gateway speed' },
       { name: 'sync', description: 'Synchronize commands & refresh Firestore cache' },
       { name: 'help', description: 'Get the command guide (sent to your DMs)' },
@@ -2215,6 +2221,7 @@ client.on('interactionCreate', async (interaction: any) => {
     try {
       if (interaction.commandName === 'ping' || interaction.commandName === 'sync') await handleCoreSlash(interaction);
       else if (SLASH_RUN_NAMES.has(interaction.commandName)) await handleGenericSlash(interaction);
+      else if (interaction.commandName === 'botreply') await handleBotReplySlash(interaction);
       else await handleSlashCommand(interaction);
     } catch (e: any) { console.error('Slash command error:', e.message); }
     return;
@@ -9611,7 +9618,8 @@ async function handleOwnerDm(message: any): Promise<boolean> {
 // zera marry @user · zera divorce [@user] · zera open marriage [off] · zera ship @a @b · zera show my love
 // Hidden owner command: ?lovemeter <userId> <1-100> <userId>
 const LOVE_REQ_TTL_MS = 10 * 60 * 1000;
-type LoveState = { spouses: string[]; open: boolean };
+type MarriageInfo = { since: number; guildId?: string; channelId?: string };
+type LoveState = { spouses: string[]; open: boolean; marriages?: Record<string, MarriageInfo> };
 const loveCache = new Map<string, LoveState>();
 const loveRequests = new Set<string>();
 
@@ -9621,7 +9629,7 @@ async function loveGet(uid: string): Promise<LoveState> {
   if (firestoreDb) {
     try {
       const snap: any = await getDoc(doc(firestoreDb, 'love', uid));
-      if (snap.exists()) state = { spouses: Array.isArray(snap.data().spouses) ? snap.data().spouses : [], open: !!snap.data().open };
+      if (snap.exists()) state = { spouses: Array.isArray(snap.data().spouses) ? snap.data().spouses : [], open: !!snap.data().open, marriages: snap.data().marriages || {} };
     } catch { /* treat as single */ }
   }
   loveCache.set(uid, state);
@@ -9633,10 +9641,13 @@ async function loveSave(uid: string, state: LoveState): Promise<void> {
   if (firestoreDb) await setDoc(doc(firestoreDb, 'love', uid), state).catch(() => {});
 }
 
-async function loveAddMarriage(a: string, b: string): Promise<void> {
+async function loveAddMarriage(a: string, b: string, where?: { guildId?: string; channelId?: string }): Promise<void> {
   const sa = await loveGet(a), sb = await loveGet(b);
   if (!sa.spouses.includes(b)) sa.spouses.push(b);
   if (!sb.spouses.includes(a)) sb.spouses.push(a);
+  const since = Date.now();
+  sa.marriages = { ...(sa.marriages || {}), [b]: { since, ...where } };
+  sb.marriages = { ...(sb.marriages || {}), [a]: { since, ...where } };
   await loveSave(a, sa);
   await loveSave(b, sb);
 }
@@ -9645,6 +9656,8 @@ async function loveRemoveMarriage(a: string, b: string): Promise<void> {
   const sa = await loveGet(a), sb = await loveGet(b);
   sa.spouses = sa.spouses.filter(x => x !== b);
   sb.spouses = sb.spouses.filter(x => x !== a);
+  if (sa.marriages) delete sa.marriages[b];
+  if (sb.marriages) delete sb.marriages[a];
   await loveSave(a, sa);
   await loveSave(b, sb);
 }
@@ -9822,7 +9835,7 @@ async function handleLoveMessage(message: any): Promise<boolean> {
     try {
       const yes = await askInDm(target, `💍 **${message.author.username}** wants to marry you. Do you accept?`);
       if (yes) {
-        await loveAddMarriage(me, target.id);
+        await loveAddMarriage(me, target.id, { guildId: message.guild.id, channelId: message.channel.id });
         await reply(`💒 **${message.author.username}** and **${target.username}** are now married!`);
       } else {
         await reply(`${target.username} did not accept the marriage request.`);
@@ -9863,21 +9876,39 @@ async function handleLoveMessage(message: any): Promise<boolean> {
     const uniq = shipPeople.filter((u: any, i: number, arr: any[]) => arr.findIndex((x: any) => x.id === u.id) === i);
     if (uniq.length === 1 && uniq[0].id !== me) uniq.push(message.author);
     if (uniq.length < 2 || uniq[0].id === uniq[1].id) { await reply('Usage: `zera ship @user @user` (or `zera ship @user` to ship with yourself)'); return true; }
+    // Married people can't be shipped with anyone.
+    const marriedNames: string[] = [];
+    for (const p of [uniq[0], uniq[1]]) { if ((await loveGet(p.id)).spouses.length) marriedNames.push(p.username); }
+    if (marriedNames.length) {
+      await reply(`💔 ${marriedNames.join(' and ')} ${marriedNames.length > 1 ? 'are' : 'is'} married, so I can't ship them.`);
+      return true;
+    }
     await sendShip(message, uniq[0], uniq[1]);
     return true;
   }
 
   if (cmd === 'show my love') {
-    const snap: any = firestoreDb ? await getDocs(collection(firestoreDb, 'love')).catch(() => null) : null;
-    const taken = new Set<string>();
-    snap?.docs?.forEach((d: any) => {
-      const data = d.data();
-      if (Array.isArray(data.spouses) && data.spouses.length) taken.add(d.id);
-    });
-    const candidates = [...message.guild.members.cache.values()].filter((m: any) => !m.user.bot && m.id !== me && !taken.has(m.id));
-    if (!candidates.length) { await reply('I could not find anyone free right now.'); return true; }
-    const pick: any = candidates[Math.floor(Math.random() * candidates.length)];
-    await sendShip(message, message.author, pick.user);
+    // Shows your current marriage(s). Single people get teased instead.
+    const state = await loveGet(me);
+    if (!state.spouses.length) {
+      const roasts = [
+        `💔 **${message.author.username}**, you are not married to anyone. Even my cache has more commitment than that. Try \`zera marry @someone\` and see who says yes.`,
+        `😶 **${message.author.username}**, the love record is empty. Bold of you to ask, honestly. Maybe start with \`zera ship @someone\` and pray.`,
+        `🦗 **${message.author.username}**, crickets. Zero spouses on file. Go make a friend first, then we can talk about \`zera marry\`.`,
+        `🥲 **${message.author.username}**, nobody has married you yet. That's not a you problem. It's a "nobody has tried" problem.`,
+      ];
+      await reply(roasts[Math.floor(Math.random() * roasts.length)]);
+      return true;
+    }
+    const lines: string[] = [];
+    for (const spouseId of state.spouses) {
+      const spouse: any = await client.users.fetch(spouseId).catch(() => null);
+      const since = state.marriages?.[spouseId]?.since;
+      const days = since ? Math.max(1, Math.floor((Date.now() - since) / 86_400_000) + 1) : null;
+      lines.push(`💍 **${message.author.username}** and **${spouse ? spouse.username : `<@${spouseId}>`}**${days ? ` · day ${days}` : ''}`);
+    }
+    const openTxt = state.open ? '\n🔓 Open marriage is on.' : '';
+    await reply(`💞 **Your marriage${state.spouses.length > 1 ? 's' : ''}**\n${lines.join('\n')}${openTxt}`);
     return true;
   }
 
@@ -10134,6 +10165,92 @@ async function handleCreatorMessage(message: any): Promise<boolean> {
   return true;
 }
 
+// ── Marriage progress: one congrats per marriage every 24 hours ──
+// Marriages made before this update have no start date or channel, so they get DMs on the first check.
+const CONGRATS_EVERY_MS = 24 * 3_600_000;
+const CONGRATS_DAY_MS = 86_400_000;
+
+async function tickMarriageCongrats(): Promise<void> {
+  if (!firestoreDb) return;
+  try {
+    const snap: any = await getDocs(collection(firestoreDb, 'love'));
+    const pairs = new Map<string, { a: string; b: string; info?: MarriageInfo }>();
+    for (const d of snap.docs) {
+      const data: any = d.data();
+      const spouses: string[] = Array.isArray(data.spouses) ? data.spouses : [];
+      for (const sp of spouses) {
+        const key = pairKey(d.id, sp);
+        if (!pairs.has(key)) pairs.set(key, { a: d.id, b: sp, info: data.marriages?.[sp] });
+      }
+    }
+    const now = Date.now();
+    for (const [key, p] of pairs) {
+      const cref = doc(firestoreDb, 'love_congrats', key);
+      const cs: any = await getDoc(cref);
+      const cdata: any = cs.exists() ? cs.data() : {};
+      // New marriages: first congrats 24h after the wedding. Old ones (no start date): first check sends.
+      const due = cdata.lastSent ? cdata.lastSent + CONGRATS_EVERY_MS : (p.info?.since ? p.info.since + CONGRATS_EVERY_MS : 0);
+      if (now < due) continue;
+      const since = p.info?.since || cdata.since || now;
+      const day = Math.max(1, Math.floor((now - since) / CONGRATS_DAY_MS) + 1);
+      const ua: any = await client.users.fetch(p.a).catch(() => null);
+      const ub: any = await client.users.fetch(p.b).catch(() => null);
+      if (!ua || !ub) continue;
+      const text = `💞 Day ${day} of **${ua.username}** and **${ub.username}**'s marriage. Congrats, keep it going!`;
+      let sent = false;
+      if (p.info?.guildId && p.info?.channelId) {
+        const ch: any = await client.channels.fetch(p.info.channelId).catch(() => null);
+        if (ch?.send) sent = !!(await ch.send({ content: text, allowedMentions: { users: [p.a, p.b] } }).catch(() => null));
+      }
+      if (!sent) {
+        await ua.send(text).catch(() => {});
+        await ub.send(text).catch(() => {});
+      }
+      await setDoc(cref, { lastSent: now, since }, { merge: true }).catch(() => {});
+    }
+  } catch (e: any) { console.warn('Marriage congrats failed:', e?.message); }
+}
+
+// ── Owner custom reply: /botreply message user ──
+// When the watched user is pinged in this server, the bot replies with the owner's message.
+const BOTREPLY_COOLDOWN_MS = 30_000;
+const botReplyCooldown = new Map<string, number>();
+const botReplyKey = (guildId: string, userId: string) => `${guildId}_${userId}`;
+
+async function botReplyOnPing(message: any): Promise<void> {
+  if (message.author.bot || !message.guild || !firestoreDb) return;
+  const targets = [...message.mentions.users.values()].filter((u: any) => !u.bot && u.id !== message.author.id);
+  for (const t of targets) {
+    const key = botReplyKey(message.guild.id, t.id);
+    if (Date.now() - (botReplyCooldown.get(key) || 0) < BOTREPLY_COOLDOWN_MS) continue;
+    const snap: any = await getDoc(doc(firestoreDb, 'botreply', key)).catch(() => null);
+    if (!snap?.exists?.()) continue;
+    const text = String(snap.data().message || '').slice(0, 1900);
+    if (!text) continue;
+    botReplyCooldown.set(key, Date.now());
+    await message.reply({ content: text, allowedMentions: { parse: [] } }).catch(() => {});
+    return;
+  }
+}
+
+async function handleBotReplySlash(interaction: any): Promise<void> {
+  const reply = (content: string) => interaction.reply({ content, ephemeral: true }).catch(() => {});
+  if (!interaction.guild) { await reply('Use this inside a server.'); return; }
+  if (interaction.user.id !== interaction.guild.ownerId) { await reply('🔒 Only the server owner can use this.'); return; }
+  if (!firestoreDb) { await reply('💤 Firestore is not set up, so nothing was saved.'); return; }
+  const text = String(interaction.options.getString('message', true) || '').trim();
+  const user = interaction.options.getUser('user', true);
+  const ref = doc(firestoreDb, 'botreply', botReplyKey(interaction.guild.id, user.id));
+  if (text.toLowerCase() === 'off') {
+    await deleteDoc(ref).catch(() => {});
+    await reply(`✅ Removed the custom reply for <@${user.id}>.`);
+    return;
+  }
+  if (!text || text.length > 500) { await reply('The message must be 1 to 500 characters (or `off` to remove it).'); return; }
+  await setDoc(ref, { guildId: interaction.guild.id, userId: user.id, message: text, by: interaction.user.id, updatedAt: Date.now() });
+  await reply(`✅ When <@${user.id}> is pinged, I will reply: ${text}`);
+}
+
 client.on('messageCreate', async (message) => {
   if (isLocked(message.guild?.id)) return;
   aiScope.enterWith({ guildId: message.guild?.id ?? null });
@@ -10156,6 +10273,7 @@ client.on('messageCreate', async (message) => {
   if (await handleCreatorMessage(message)) return;
   const bangText = bangCommandText(message);
   if (bangText) message = withContent(message, `z!${bangText}`);
+  void botReplyOnPing(message);
   recordGuildMessage(message.guild.id, message.author.id);
   const seenImage = asImageRef(message.attachments?.find?.((a: any) => asImageRef(a)));
   if (seenImage) rememberImageRef(message, seenImage);
