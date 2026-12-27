@@ -10251,6 +10251,41 @@ async function botReplyOnPing(message: any): Promise<void> {
   }
 }
 
+// Prefix versions (owner only), so they work even if slash commands don't show up:
+//   zera botreply @user <message>            · message "off" removes it
+//   zera botreplycustom @user1 @user2 <message>  · message "off" removes it
+async function handleBotReplyPrefix(message: any): Promise<boolean> {
+  if (message.author.bot || !message.guild) return false;
+  const raw = String(message.content || '').trim();
+  const pair = /^zera\s+botreplycustom\s+<@!?(\d{17,20})>\s+<@!?(\d{17,20})>\s+([\s\S]+)$/i.exec(raw);
+  const solo = /^zera\s+botreply\s+<@!?(\d{17,20})>\s+([\s\S]+)$/i.exec(raw);
+  if (!pair && !solo) return false;
+  const reply = (c: string) => message.reply({ content: c, allowedMentions: { parse: [] } }).catch(() => {});
+  if (message.author.id !== message.guild.ownerId) { await reply('🔒 Only the server owner can use this.'); return true; }
+  if (!firestoreDb) { await reply('💤 Firestore is not set up, so nothing was saved.'); return true; }
+  const gid: string = message.guild.id;
+  const text = (pair ? pair[3] : solo![2]).trim();
+  const off = text.toLowerCase() === 'off';
+  if (!off && (!text || text.length > 500)) { await reply('The message must be 1 to 500 characters (or `off` to remove it).'); return true; }
+
+  if (pair) {
+    const [u1, u2] = [pair[1], pair[2]];
+    if (u1 === u2) { await reply('The two users must be different people.'); return true; }
+    const ref = doc(firestoreDb, 'botreplycustom', botReplyPairKey(gid, u1, u2));
+    if (off) { await deleteDoc(ref).catch(() => {}); await reply(`✅ Removed the custom reply for <@${u1}> pinging <@${u2}>.`); return true; }
+    await setDoc(ref, { guildId: gid, fromId: u1, userId: u2, message: text, by: message.author.id, updatedAt: Date.now() });
+    await reply(`✅ When <@${u1}> pings <@${u2}>, I will reply: ${text}`);
+    return true;
+  }
+
+  const uid = solo![1];
+  const ref = doc(firestoreDb, 'botreply', botReplyKey(gid, uid));
+  if (off) { await deleteDoc(ref).catch(() => {}); await reply(`✅ Removed the custom reply for <@${uid}>.`); return true; }
+  await setDoc(ref, { guildId: gid, userId: uid, message: text, by: message.author.id, updatedAt: Date.now() });
+  await reply(`✅ When <@${uid}> is pinged, I will reply: ${text}`);
+  return true;
+}
+
 // /botreplycustom user1 user2 message: when user1 pings user2 in this server, the bot replies with your message.
 async function handleBotReplyCustomSlash(interaction: any): Promise<void> {
   const reply = (content: string) => interaction.reply({ content, ephemeral: true }).catch(() => {});
@@ -10517,6 +10552,7 @@ client.on('messageCreate', async (message) => {
   if (await handleEconomyMessage(message)) return;
   if (await handleGambleMessage(message)) return;
   if (await handleCreatorMessage(message)) return;
+  if (await handleBotReplyPrefix(message)) return;
   const bangText = bangCommandText(message);
   if (bangText) message = withContent(message, `z!${bangText}`);
   void botReplyOnPing(message);
