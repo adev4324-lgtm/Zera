@@ -12057,7 +12057,7 @@ const LOGO_MARK = `<img src="${LOGO_HREF}" alt="" width="96" height="96" style="
 function webPage(title: string, body: string, session: any | null, guildId?: string, theme = ''): string {
   const nonce = webCtx.getStore()?.nonce || '';
   const nav = session
-    ? '<a href="/dashboard">Dashboard</a><a href="/invite">Invite</a><a href="/logout">Log out</a>'
+    ? '<a href="/dashboard">Dashboard</a><a href="/chat">Chat</a><a href="/invite">Invite</a><a href="/logout">Log out</a>'
     : '<a class="pill" href="/login">Log in with Discord</a>';
   const song = WEB_SONG_URL
     ? `<div class="pl-root music" id="player"><audio id="song" preload="metadata" loop src="${webEsc(WEB_SONG_URL)}"></audio>
@@ -12813,6 +12813,236 @@ ${landingTopBar(logoSrc, primary)}
 </script></body></html>`;
 }
 
+// ── Zera Chat: AI chat page on the website, for signed-in Discord users ──
+// Modes: Chat, Code, Web search (Brave, needs BRAVE_API_KEY). Attach an image to ask about it.
+const ZCHAT_DAILY_LIMIT = 60;
+const ZCHAT_MAX_HISTORY = 30;
+const ZCHAT_MAX_STORED = 80;
+const ZCHAT_IMAGE_MAX = 4_000_000; // data URL characters (about 3 MB file)
+const ZCHAT_MODES = ['chat', 'code', 'search'];
+type ZChatMsg = { role: 'user' | 'assistant'; content: string; t: number };
+
+const zchatRef = (uid: string, id: string) => doc(firestoreDb!, 'chat_convos', `${uid}_${id}`);
+
+async function zchatQuotaLeft(uid: string): Promise<number> {
+  const snap: any = await getDoc(doc(firestoreDb!, 'chat_usage', `${uid}_${econPeriods().day}`)).catch(() => null);
+  const used = snap?.exists?.() ? Number(snap.data().count) || 0 : 0;
+  return Math.max(0, ZCHAT_DAILY_LIMIT - used);
+}
+
+async function zchatQuotaUse(uid: string): Promise<void> {
+  const ref = doc(firestoreDb!, 'chat_usage', `${uid}_${econPeriods().day}`);
+  await runTransaction(firestoreDb!, async (tx: any) => {
+    const snap = await tx.get(ref);
+    const used = snap.exists() ? Number(snap.data().count) || 0 : 0;
+    tx.set(ref, { count: used + 1, updatedAt: Date.now() });
+  });
+}
+
+async function zchatList(uid: string): Promise<Array<{ id: string; title: string; updatedAt: number }>> {
+  const snap: any = await getDocs(query(collection(firestoreDb!, 'chat_convos'), where('userId', '==', uid), limit(50))).catch(() => null);
+  const rows = (snap?.docs || []).map((d: any) => {
+    const data = d.data();
+    return { id: String(data.id), title: String(data.title || 'Chat').slice(0, 60), updatedAt: Number(data.updatedAt) || 0 };
+  });
+  return rows.sort((a: any, b: any) => b.updatedAt - a.updatedAt);
+}
+
+async function zchatGet(uid: string, id: string): Promise<{ title: string; messages: ZChatMsg[] } | null> {
+  if (!/^[a-f0-9]{16}$/.test(id)) return null;
+  const snap: any = await getDoc(zchatRef(uid, id)).catch(() => null);
+  if (!snap?.exists?.() || snap.data().userId !== uid) return null;
+  return { title: String(snap.data().title || 'Chat'), messages: Array.isArray(snap.data().messages) ? snap.data().messages : [] };
+}
+
+async function zchatSearch(q: string): Promise<string> {
+  const key = process.env.BRAVE_API_KEY;
+  if (!key) return '';
+  try {
+    const r = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(q.slice(0, 300))}&count=5`, {
+      headers: { Accept: 'application/json', 'X-Subscription-Token': key },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!r.ok) return '';
+    const j: any = await r.json();
+    const items: any[] = (j?.web?.results || []).slice(0, 5);
+    return items.map((x: any, i: number) => `[${i + 1}] ${x.title} (${x.url})\n${String(x.description || '').replace(/<[^>]+>/g, '')}`).join('\n\n');
+  } catch { return ''; }
+}
+
+async function zchatAnswer(history: ZChatMsg[], mode: string, image: string | null, userText: string): Promise<string | null> {
+  const rules: Record<string, string> = {
+    chat: 'Be helpful, clear and friendly. Use short paragraphs and lists when they help.',
+    code: 'You are a senior engineer. Give correct, complete code in fenced code blocks, with a short explanation. Point out bugs and edge cases.',
+    search: 'Answer using the web results below. Cite sources inline like [1]. If the results do not answer the question, say so.',
+  };
+  let system = `You are Zera, a helpful AI assistant in the Zera web chat. ${rules[mode] || rules.chat} Today is ${new Date().toDateString()}.`;
+  if (mode === 'search') {
+    const results = await zchatSearch(userText);
+    system += results ? `\n\nWeb results:\n${results}` : '\n\nWeb search is not available right now, so answer from your own knowledge and say that.';
+  }
+  const past = history.slice(-ZCHAT_MAX_HISTORY).map(m => ({ role: m.role, content: m.content }));
+  const current = image
+    ? { role: 'user', content: [{ type: 'text', text: userText || 'Describe this image.' }, { type: 'image_url', image_url: { url: image } }] }
+    : { role: 'user', content: userText };
+  const data: any = await orCall(image ? 'vision' : 'text', {
+    temperature: 0.7,
+    max_tokens: 1200,
+    messages: [{ role: 'system', content: system }, ...past, current]
+  }, 45000);
+  const text = String(data?.choices?.[0]?.message?.content || '').trim();
+  return text || null;
+}
+
+async function zchatSend(uid: string, body: any): Promise<{ status: number; body: any }> {
+  if (!firestoreDb) return { status: 503, body: { ok: false, error: 'Chat storage is not set up.' } };
+  const text = String(body?.text || '').trim().slice(0, 4000);
+  const image = typeof body?.image === 'string' && body.image.startsWith('data:image/') ? body.image : null;
+  if (image && image.length > ZCHAT_IMAGE_MAX) return { status: 413, body: { ok: false, error: 'That image is too large. Use one under 3 MB.' } };
+  if (!text && !image) return { status: 400, body: { ok: false, error: 'Write a message or add an image.' } };
+  const mode = ZCHAT_MODES.includes(body?.mode) ? body.mode : 'chat';
+  const left = await zchatQuotaLeft(uid);
+  if (left <= 0) return { status: 429, body: { ok: false, error: `You reached today's limit of ${ZCHAT_DAILY_LIMIT} messages. It resets at midnight IST.` } };
+
+  let id = typeof body?.id === 'string' && /^[a-f0-9]{16}$/.test(body.id) ? body.id : '';
+  let convo = id ? await zchatGet(uid, id) : null;
+  if (!convo) {
+    id = crypto.randomBytes(8).toString('hex');
+    convo = { title: (text || 'Image').slice(0, 50), messages: [] };
+  }
+  const reply = await zchatAnswer(convo.messages, mode, image, text);
+  if (!reply) return { status: 502, body: { ok: false, error: 'The AI is busy right now. Try again in a moment.' } };
+
+  const now = Date.now();
+  const messages = [
+    ...convo.messages,
+    { role: 'user', content: (image ? '[image] ' : '') + text, t: now },
+    { role: 'assistant', content: reply, t: now }
+  ].slice(-ZCHAT_MAX_STORED);
+  await setDoc(zchatRef(uid, id), { userId: uid, id, title: convo.title, messages, updatedAt: now });
+  await zchatQuotaUse(uid).catch(() => {});
+  return { status: 200, body: { ok: true, id, title: convo.title, reply, remaining: left - 1 } };
+}
+
+function pageChat(session: any): string {
+  const nonce = webCtx.getStore()?.nonce || '';
+  const css = `.chat-app{display:grid;grid-template-columns:250px 1fr;gap:16px;max-width:1100px;margin:24px auto;padding:0 16px;min-height:70vh}
+.chat-side{border:1px solid #ffffff22;border-radius:14px;padding:12px;overflow:auto;max-height:78vh}
+.chat-side button.convo{display:block;width:100%;text-align:left;background:none;border:0;color:inherit;padding:8px;border-radius:8px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat-side button.convo.on,.chat-side button.convo:hover{background:#ffffff14}
+.chat-main{display:flex;flex-direction:column;border:1px solid #ffffff22;border-radius:14px;min-width:0}
+.chat-top{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid #ffffff22}
+.chat-top select,.chat-form textarea{background:#ffffff10;color:inherit;border:1px solid #ffffff28;border-radius:10px;padding:8px 10px;font:inherit}
+.chat-log{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:10px;min-height:50vh;max-height:64vh}
+.chat-log .msg{max-width:82%;padding:10px 13px;border-radius:14px;white-space:pre-wrap;word-wrap:break-word;line-height:1.5}
+.chat-log .msg.user{align-self:flex-end;background:#ffffff1f}
+.chat-log .msg.assistant{align-self:flex-start;background:#ffffff0d;border:1px solid #ffffff1a}
+.chat-log .msg.error{align-self:center;color:#ff8a8a}
+.chat-log .msg.pending{opacity:.6}
+.chat-empty{opacity:.6;margin:auto;text-align:center}
+.chat-form{display:flex;gap:8px;align-items:flex-end;padding:12px;border-top:1px solid #ffffff22;flex-wrap:wrap}
+.chat-form textarea{flex:1;min-width:160px;resize:vertical;max-height:160px}
+.chat-form .attach{cursor:pointer;font-size:22px;padding:4px}
+.chat-status{font-size:13px;opacity:.7}
+@media (max-width:720px){.chat-app{grid-template-columns:1fr}.chat-side{max-height:200px}}`;
+  const body = `<style nonce="${nonce}">${css}</style>
+<section class="chat-app">
+  <aside class="chat-side"><button id="zcNew" class="btn primary" type="button" style="width:100%">New chat</button><div id="zcList" style="margin-top:10px"></div></aside>
+  <div class="chat-main">
+    <div class="chat-top"><span class="chat-status" id="zcStatus"></span>
+      <select id="zcMode" aria-label="Mode"><option value="chat">Chat</option><option value="code">Code</option><option value="search">Web search</option></select></div>
+    <div class="chat-log" id="zcLog"><p class="chat-empty">Ask me anything. Attach an image if you want me to look at it.</p></div>
+    <form class="chat-form" id="zcForm">
+      <label class="attach" title="Attach an image">📎<input type="file" id="zcFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label>
+      <span class="chat-status" id="zcFileName"></span>
+      <textarea id="zcInput" rows="1" maxlength="4000" placeholder="Message Zera (Enter to send, Shift+Enter for a new line)"></textarea>
+      <button id="zcSend" class="btn primary" type="submit">Send</button>
+    </form>
+  </div>
+</section>
+<script nonce="${nonce}">
+(function(){
+  var HDR = { 'Content-Type': 'application/json', 'X-Requested-With': 'yama' };
+  var $ = function(id){ return document.getElementById(id); };
+  var state = { id: '', image: null, busy: false };
+  function api(path, body){
+    var opts = body ? { method: 'POST', headers: HDR, body: JSON.stringify(body), credentials: 'same-origin' } : { credentials: 'same-origin' };
+    return fetch(path, opts).then(function(r){ return r.json().then(function(j){ return { status: r.status, body: j }; }); })
+      .catch(function(){ return { status: 0, body: { ok: false, error: 'Network error. Try again.' } }; });
+  }
+  function addMsg(role, text){
+    var log = $('zcLog');
+    var empty = log.querySelector('.chat-empty'); if (empty) empty.remove();
+    var d = document.createElement('div'); d.className = 'msg ' + role; d.textContent = text;
+    log.appendChild(d); log.scrollTop = log.scrollHeight; return d;
+  }
+  function clearLog(){ var log = $('zcLog'); log.textContent = ''; }
+  function loadList(){
+    api('/api/chat/list').then(function(r){
+      var box = $('zcList'); box.textContent = '';
+      (r.body.convos || []).forEach(function(c){
+        var row = document.createElement('div'); row.style.display = 'flex'; row.style.alignItems = 'center';
+        var b = document.createElement('button'); b.type = 'button'; b.className = 'convo' + (c.id === state.id ? ' on' : '');
+        b.textContent = c.title || 'Chat'; b.style.flex = '1'; b.onclick = function(){ openChat(c.id); };
+        var x = document.createElement('button'); x.type = 'button'; x.textContent = '✕'; x.title = 'Delete';
+        x.style.background = 'none'; x.style.border = '0'; x.style.color = 'inherit'; x.style.cursor = 'pointer'; x.style.opacity = '.6';
+        x.onclick = function(){ if (!confirm('Delete this chat?')) return; api('/api/chat/delete', { id: c.id }).then(function(){ if (state.id === c.id) newChat(); loadList(); }); };
+        row.appendChild(b); row.appendChild(x); box.appendChild(row);
+      });
+    });
+  }
+  function openChat(id){
+    api('/api/chat/get?id=' + encodeURIComponent(id)).then(function(r){
+      if (!r.body.ok) { addMsg('error', r.body.error || 'Could not open that chat.'); return; }
+      state.id = id; clearLog();
+      (r.body.messages || []).forEach(function(m){ addMsg(m.role, m.content); });
+      loadList();
+    });
+  }
+  function newChat(){ state.id = ''; clearLog(); var p = document.createElement('p'); p.className = 'chat-empty'; p.textContent = 'Ask me anything. Attach an image if you want me to look at it.'; $('zcLog').appendChild(p); loadList(); }
+  $('zcNew').onclick = newChat;
+  $('zcFile').onchange = function(){
+    var f = this.files && this.files[0];
+    state.image = null; $('zcFileName').textContent = '';
+    if (!f) return;
+    if (f.size > 3000000) { addMsg('error', 'That image is too large. Use one under 3 MB.'); this.value = ''; return; }
+    var reader = new FileReader();
+    reader.onload = function(){ state.image = String(reader.result); $('zcFileName').textContent = f.name; };
+    reader.readAsDataURL(f);
+  };
+  $('zcInput').addEventListener('keydown', function(e){
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('zcForm').requestSubmit ? $('zcForm').requestSubmit() : $('zcForm').dispatchEvent(new Event('submit', { cancelable: true })); }
+  });
+  $('zcForm').addEventListener('submit', function(e){
+    e.preventDefault();
+    if (state.busy) return;
+    var input = $('zcInput'), text = input.value.trim();
+    if (!text && !state.image) return;
+    state.busy = true; $('zcSend').disabled = true;
+    addMsg('user', text || '[image]');
+    var thinking = addMsg('assistant pending', 'Thinking…');
+    var sentImage = state.image;
+    input.value = '';
+    api('/api/chat/send', { id: state.id, text: text, mode: $('zcMode').value, image: sentImage }).then(function(r){
+      thinking.remove();
+      state.busy = false; $('zcSend').disabled = false;
+      if (r.body.ok) {
+        state.id = r.body.id; addMsg('assistant', r.body.reply);
+        $('zcStatus').textContent = 'Messages left today: ' + r.body.remaining;
+        state.image = null; $('zcFile').value = ''; $('zcFileName').textContent = '';
+        loadList();
+      } else {
+        addMsg('error', r.body.error || 'Something went wrong.');
+        input.value = text;
+      }
+    });
+  });
+  loadList();
+})();
+</script>`;
+  return webPage('Chat', body, session);
+}
+
 async function handleWeb(req: any, res: any): Promise<void> {
   const url = new URL(req.url || '/', 'http://site');
   const path = url.pathname.replace(/\/+$/, '') || '/';
@@ -12888,6 +13118,42 @@ async function handleWeb(req: any, res: any): Promise<void> {
   if (path === '/dashboard') {
     if (!session) return void webRedirect(res, '/login');
     return void webSend(res, 200, await pageDashboard(session));
+  }
+
+  if (path === '/chat') {
+    if (!session) return void webRedirect(res, '/login');
+    return void webSend(res, 200, pageChat(session));
+  }
+  if (path.startsWith('/api/chat/')) {
+    if (!session) return void webJson(res, 401, { ok: false, error: 'Please log in again.' });
+    const isPost = req.method === 'POST';
+    if (isPost && (req.headers['x-requested-with'] !== 'yama' || !webSameOrigin(req) || !String(req.headers['content-type'] || '').startsWith('application/json'))) {
+      return void webJson(res, 403, { ok: false, error: 'Request not allowed.' });
+    }
+    if (!webHit('chat:' + session.userId, 30)) return void webJson(res, 429, { ok: false, error: 'Slow down. Wait a minute.' });
+    const action = path.slice('/api/chat/'.length);
+    if (action === 'list' && req.method === 'GET') return void webJson(res, 200, { ok: true, convos: await zchatList(session.userId) });
+    if (action === 'get' && req.method === 'GET') {
+      const found = await zchatGet(session.userId, url.searchParams.get('id') || '');
+      return void (found ? webJson(res, 200, { ok: true, ...found }) : webJson(res, 404, { ok: false, error: 'Chat not found.' }));
+    }
+    if (action === 'send' && isPost) {
+      let body: any = {};
+      try { body = JSON.parse(await webReadBody(req, 6_000_000)); } catch { return void webJson(res, 400, { ok: false, error: 'Bad request.' }); }
+      const out = await zchatSend(session.userId, body);
+      return void webJson(res, out.status, out.body);
+    }
+    if (action === 'delete' && isPost) {
+      let body: any = {};
+      try { body = JSON.parse(await webReadBody(req)); } catch { return void webJson(res, 400, { ok: false, error: 'Bad request.' }); }
+      if (firestoreDb && /^[a-f0-9]{16}$/.test(String(body.id || ''))) {
+        const ref = zchatRef(session.userId, String(body.id));
+        const snap: any = await getDoc(ref).catch(() => null);
+        if (snap?.exists?.() && snap.data().userId === session.userId) await deleteDoc(ref).catch(() => {});
+      }
+      return void webJson(res, 200, { ok: true });
+    }
+    return void webJson(res, 404, { ok: false, error: 'Unknown action.' });
   }
 
   const puzPage = path.match(/^\/verify\/([a-f0-9]{32})$/);
