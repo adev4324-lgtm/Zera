@@ -12575,45 +12575,424 @@ function landingPage(session: any | null): string {
   const servers = Number(s.servers) || 0, commands = Number(s.commands) || 0;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><link rel="icon" href="${logoSrc}">
-<title>${webEsc(BOT_NAME)} · Stay sharp</title><style nonce="${nonce}">${LANDING_CSS}</style></head>
+<title>Zera · Stay sharp</title>
+<style nonce="${nonce}">
+:root{--bg:#0a0506;--ink:#f5f4f7;--mute:rgba(245,244,247,.68);--red:#ff3b30;--line:rgba(255,255,255,.14)}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+#fx{position:fixed;inset:0;width:100vw;height:100vh;display:block;z-index:0}
+#track{position:relative;z-index:-1;width:100%}
+#stage{position:fixed;inset:0;pointer-events:none;z-index:1}
+#stage a,#stage button{pointer-events:auto}
+.nav{position:fixed;top:0;left:0;right:0;height:72px;display:flex;align-items:center;justify-content:space-between;padding:0 4vw;z-index:5}
+.brand{display:flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none;font-weight:700;letter-spacing:.02em;font-size:18px}
+.brand img{width:28px;height:28px;object-fit:contain}
+.nav nav a{color:var(--ink);text-decoration:none;margin-left:22px;font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.09em;opacity:.85}
+.nav nav a:hover{opacity:1}
+.pill{display:inline-block;color:var(--ink);text-decoration:none;font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.09em;padding:10px 18px;border-radius:999px;background:rgba(40,20,22,.82);border:1px solid var(--line)}
+.blk{position:absolute;top:50%;margin-top:-190px;max-width:min(540px,44vw);opacity:0;will-change:transform,opacity}
+.eyebrow{display:flex;align-items:center;gap:10px;margin:0 0 18px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.24em;color:var(--mute)}
+.eyebrow:before{content:"";width:12px;height:12px;border-radius:50%;border:2px solid var(--red);box-shadow:0 0 12px rgba(255,59,48,.6)}
+h1,h2{font-weight:500;letter-spacing:-.022em;line-height:1.08;margin:0 0 18px}
+h1{font-size:clamp(42px,6vw,92px)}
+h2{font-size:clamp(30px,3.6vw,52px)}
+.lead{font-size:clamp(15px,1.3vw,18px);line-height:1.6;color:var(--mute);margin:0 0 28px;max-width:46ch}
+.cta{display:flex;gap:12px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:14px 22px;border-radius:999px;background:var(--ink);color:#0a0506;text-decoration:none;font-weight:600;font-size:14px;text-transform:uppercase;letter-spacing:.08em}
+.btn.ghost{background:rgba(40,20,22,.82);color:var(--ink);border:1px solid var(--line)}
+.sol{left:0;right:0;margin-left:auto;margin-right:auto;text-align:center;top:44%;max-width:760px}
+.sol .eyebrow{justify-content:center}
+.sol .lead{margin-left:auto;margin-right:auto}
+.sol .cta{justify-content:center}
+.about{left:6vw}
+.dash{position:absolute;left:0;right:0;margin:0 auto;top:14vh;width:min(1100px,92vw);background:rgba(21,16,18,.92);border:1px solid var(--line);border-radius:16px;padding:22px;opacity:0;transform-origin:50% 0;will-change:transform,opacity;box-shadow:0 30px 80px rgba(0,0,0,.6)}
+.dash-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.tile{border:1px solid var(--line);border-radius:12px;padding:14px;background:rgba(255,255,255,.03)}
+.tile b{display:block;font-size:clamp(22px,2.4vw,34px);font-weight:600;margin-bottom:4px}
+.tile small{color:var(--mute);font-size:12px;text-transform:uppercase;letter-spacing:.14em}
+.feat{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+.feat span{font-size:13px;padding:8px 12px;border-radius:999px;border:1px solid var(--line);color:var(--ink);background:rgba(255,255,255,.04)}
+.dash h3{margin:18px 0 0;font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.18em;color:var(--mute)}
+footer{position:fixed;bottom:12px;left:0;right:0;text-align:center;font-size:12px;color:var(--mute);z-index:2}footer a{color:var(--ink)}
+@media (max-width:820px){
+  .blk{max-width:92vw;left:4vw;right:4vw;top:auto;bottom:9vh;margin-top:0}
+  .about{left:4vw}
+  .sol{top:auto;bottom:9vh}
+  .nav nav{display:none}
+  .dash{top:12vh;padding:14px}
+  .dash-grid{grid-template-columns:repeat(2,1fr)}
+  h1{font-size:clamp(38px,11vw,60px)}
+}
+@media (prefers-reduced-motion:reduce){.pill,.btn{transition:none}}
+</style></head>
 <body>
-${landingSky(true)}
-${landingTopBar(logoSrc, primary)}
-<main class="hero">
-  <h1><span>Stay sharp.</span><span>Stay standing.</span></h1>
-  <p>${webEsc(BOT_NAME)} guards your server through the night: moderation that never sleeps, games, giveaways and an AI that does what you actually ask.</p>
-  <div class="cta"><a class="btn" href="${primary}">Invite ${webEsc(BOT_NAME)} <span>→</span></a><a class="btn ghost" href="/how-it-works">See how it works <span>↓</span></a></div>
-  <div class="cta cta-join"><a class="join" href="${SUPPORT_LINK}" target="_blank" rel="noopener noreferrer">Join official community <span>↗</span></a></div>
-  <div class="live">
-    <div><b data-live="servers" data-count data-target="${servers}">${servers.toLocaleString()}</b><small>Servers</small></div>
-    <div><b data-live="commands" data-count data-target="${commands}">${commands.toLocaleString()}</b><small>Commands run</small></div>
-    <div><b data-live="uptime">${webEsc(s.uptime)}</b><small>Uptime</small></div>
-  </div>
-</main>
+<canvas id="fx" aria-hidden="true"></canvas>
+<div id="track"></div>
+<div id="stage">
+  <header class="nav">
+    <a class="brand" href="/"><img src="${logoSrc}" alt="">Zera</a>
+    <nav><a href="/how-it-works">Features</a><a href="/chat">Chat</a><a href="${primary}">${session ? 'Invite' : 'Log in'}</a></nav>
+  </header>
+
+  <section class="blk hero" id="hero">
+    <p class="eyebrow">Discord bot · AI chat</p>
+    <h1 data-scramble>Stay sharp.<br>Stay standing.</h1>
+    <p class="lead">Zera guards your server through the night: moderation that never sleeps, giveaways, games and an AI that does what you actually ask.</p>
+    <div class="cta"><a class="btn" href="${primary}">Invite Zera →</a><a class="btn ghost" href="/how-it-works">See how it works</a></div>
+  </section>
+
+  <section class="blk about" id="about">
+    <p class="eyebrow">About Zera</p>
+    <h2 data-scramble>One bot.<br>Your whole server.</h2>
+    <p class="lead">Moderation and auto-setup keep the server in order. Members get Zems with daily, weekly and monthly rewards, coin, dice, slots and blackjack, marriage and ship cards, and a custom reply when someone gets pinged.</p>
+  </section>
+
+  <section class="blk sol" id="sol">
+    <p class="eyebrow">Chat on the web</p>
+    <h2 data-scramble>Talk to Zera<br>in your browser.</h2>
+    <p class="lead">Saved conversations, image questions, code help and web search, signed in with your Discord account.</p>
+    <div class="cta"><a class="btn" href="/chat">Open chat →</a></div>
+  </section>
+
+  <section class="dash" id="dash" aria-label="Zera at a glance">
+    <div class="dash-grid">
+      <div class="tile"><b data-live="servers">${servers.toLocaleString()}</b><small>Servers</small></div>
+      <div class="tile"><b data-live="commands">${commands.toLocaleString()}</b><small>Commands run</small></div>
+      <div class="tile"><b data-live="uptime">${webEsc(s.uptime)}</b><small>Uptime</small></div>
+      <div class="tile"><b>24/7</b><small>Always on</small></div>
+    </div>
+    <h3>What Zera does</h3>
+    <div class="feat"><span>Moderation</span><span>Auto-setup</span><span>Giveaways</span><span>Zems economy</span><span>Coin · Dice · Slots · Blackjack</span><span>Marriage &amp; ship</span><span>AI chat</span><span>Web chat</span></div>
+  </section>
+</div>
+<footer>Zera · Discord, made calm · <a href="${SUPPORT_LINK}" target="_blank" rel="noopener noreferrer">Join the community</a></footer>
+
 <script nonce="${nonce}">
 (function(){
-  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  function show(el, v){ el.textContent = typeof v === 'number' ? v.toLocaleString() : v; }
-  function countUp(el){
-    var target = parseInt(el.getAttribute('data-target'), 10);
-    if (reduce || isNaN(target)) return;
-    var start = null, dur = 1600;
-    function step(ts){
-      if (start === null) start = ts;
-      var p = Math.min((ts - start) / dur, 1), e = 1 - Math.pow(1 - p, 3);
-      show(el, Math.round(target * e));
-      if (p < 1) requestAnimationFrame(step);
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var canvas = document.getElementById('fx');
+  var track = document.getElementById('track');
+  var heroEl = document.getElementById('hero'), aboutEl = document.getElementById('about'), solEl = document.getElementById('sol'), dashEl = document.getElementById('dash');
+  var S_KEYS = [0, 2.5, 3.0, 10.5, 11.1, 18.0], T_KEYS = [3.2, 5.7, 7.0, 14.5, 15.7, 22.6];
+  var W = 1, H = 1, aspect = 1, K = 1, dpr = 1, sGoal = 0, sSm = 0, lastT = 0, t0 = 0, CAM = 6;
+  var MAXV = 200000, buf = new Float32Array(MAXV * 6), nv = 0;
+  var gl = null, prog = null, vbo = null;
+  var SEEDS = new Float32Array(32000);
+  for (var si = 0; si < SEEDS.length; si++) { var sx = Math.sin(si * 12.9898 + 78.233) * 43758.5453; SEEDS[si] = sx - Math.floor(sx); }
+  function sd(i, k) { return SEEDS[(i * 8 + k) % 32000]; }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function smooth(t) { t = t < 0 ? 0 : (t > 1 ? 1 : t); return t * t * (3 - 2 * t); }
+  function key(keys, t) {
+    if (t <= keys[0][0]) return keys[0][1];
+    for (var i = 1; i < keys.length; i++) {
+      if (t <= keys[i][0]) { var a = keys[i - 1], b = keys[i]; return lerp(a[1], b[1], smooth((t - a[0]) / (b[0] - a[0]))); }
     }
-    requestAnimationFrame(step);
+    return keys[keys.length - 1][1];
   }
-  var live = document.querySelectorAll('[data-live]');
-  live.forEach(function(el){ if (el.hasAttribute('data-count')) countUp(el); });
-  function refresh(){ fetch('/api/stats').then(function(r){ return r.json(); }).then(function(d){
-    live.forEach(function(el){ var k = el.getAttribute('data-live'); if (d[k] !== undefined) show(el, d[k]); });
-  }).catch(function(){}); }
-  setInterval(refresh, 15000);
+  function tauOf(s) {
+    if (s <= S_KEYS[0]) return T_KEYS[0];
+    for (var i = 1; i < S_KEYS.length; i++) {
+      if (s <= S_KEYS[i]) { var u = (s - S_KEYS[i - 1]) / (S_KEYS[i] - S_KEYS[i - 1]); return lerp(T_KEYS[i - 1], T_KEYS[i], u); }
+    }
+    return T_KEYS[T_KEYS.length - 1];
+  }
+  // [opacity, y-offset px] for a block that fades in over a..b, holds to c, fades out by d
+  function fade(t, a, b, c, d) {
+    if (t < a) return [0, 60];
+    if (t < b) { var u = smooth((t - a) / (b - a)); return [u, 60 * (1 - u)]; }
+    if (t <= c) return [1, 0];
+    if (t <= d) { var v = smooth((t - c) / (d - c)); return [1 - v, -80 * v]; }
+    return [0, -80];
+  }
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 1.6);
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    aspect = W / H; K = 0.22 * H;
+    track.style.height = Math.round(18 * K + H) + 'px';
+    if (gl) gl.viewport(0, 0, canvas.width, canvas.height);
+  }
+
+  function initGL() {
+    try { gl = canvas.getContext('webgl2', { alpha: false, antialias: false }); } catch (e) { gl = null; }
+    if (!gl) return;
+    var NL = String.fromCharCode(10);
+    var vs = ['#version 300 es', 'in vec2 aPos;', 'in vec4 aCol;', 'out vec4 vCol;', 'void main(){ vCol = aCol; gl_Position = vec4(aPos, 0.0, 1.0); }'].join(NL);
+    var fs = ['#version 300 es', 'precision highp float;', 'in vec4 vCol;', 'out vec4 o;', 'void main(){ o = vec4(vCol.rgb * vCol.a, 1.0); }'].join(NL);
+    function sh(type, src) { var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }
+    prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs));
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { gl = null; return; }
+    gl.useProgram(prog);
+    vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, buf.byteLength, gl.DYNAMIC_DRAW);
+    var aPos = gl.getAttribLocation(prog, 'aPos'), aCol = gl.getAttribLocation(prog, 'aCol');
+    gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(aCol); gl.vertexAttribPointer(aCol, 4, gl.FLOAT, false, 24, 8);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+  }
+
+  // Colours (sRGB-ish): highlight, body and deep red of the fibres.
+  var HI = [1.0, 0.88, 0.83], MID = [1.0, 0.33, 0.25], DEEP = [0.62, 0.07, 0.07];
+  var cA = [0, 0, 0, 0], cB = [0, 0, 0, 0];
+  function colorAt(u, a, out) {
+    var m = Math.min(1, u * 1.6), d = smooth((u - 0.55) / 0.45);
+    for (var c = 0; c < 3; c++) {
+      var v = lerp(HI[c], MID[c], m);
+      out[c] = lerp(v, DEEP[c], d);
+    }
+    out[3] = a;
+  }
+  function pushV(x, y, c) {
+    if (nv >= MAXV) return;
+    var o = nv * 6; buf[o] = x; buf[o + 1] = y; buf[o + 2] = c[0]; buf[o + 3] = c[1]; buf[o + 4] = c[2]; buf[o + 5] = c[3];
+    nv++;
+  }
+  function pushQuad(ax, ay, bx, by, wa, wb, ca, cb) {
+    var dx = bx - ax, dy = by - ay, len = Math.sqrt(dx * dx + dy * dy) || 1e-6;
+    var nx = -dy / len, ny = dx / len;
+    pushV(ax + nx * wa, ay + ny * wa, ca); pushV(ax - nx * wa, ay - ny * wa, ca); pushV(bx + nx * wb, by + ny * wb, cb);
+    pushV(ax - nx * wa, ay - ny * wa, ca); pushV(bx - nx * wb, by - ny * wb, cb); pushV(bx + nx * wb, by + ny * wb, cb);
+  }
+  function pushDot(cx, cy, h, c) {
+    pushV(cx - h, cy - h, c); pushV(cx + h, cy - h, c); pushV(cx + h, cy + h, c);
+    pushV(cx - h, cy - h, c); pushV(cx + h, cy + h, c); pushV(cx - h, cy + h, c);
+  }
+  function proj(x, y, z) { var d = CAM - z; if (d < 0.3) d = 0.3; var inv = 6 / d; return [x * inv / aspect, y * inv]; }
+
+  var P3 = new Float32Array(3 * 80), Q2 = new Float32Array(2 * 80);
+  // Emits one strand (n segments, n+1 points in P3) as additive ribbons.
+  function strand(n, alpha, widthPx, seed) {
+    for (var j = 0; j <= n; j++) {
+      var p = proj(P3[3 * j], P3[3 * j + 1], P3[3 * j + 2]);
+      Q2[2 * j] = p[0]; Q2[2 * j + 1] = p[1];
+    }
+    var px = 2 / H;
+    for (var k = 0; k < n; k++) {
+      var u0 = k / n, u1 = (k + 1) / n;
+      var t0v = smooth(u0 / 0.08) * (1 - smooth((u0 - 0.92) / 0.08));
+      var t1v = smooth(u1 / 0.08) * (1 - smooth((u1 - 0.92) / 0.08));
+      colorAt(u0, alpha * t0v, cA); colorAt(u1, alpha * t1v, cB);
+      var w0 = widthPx * px * (0.75 + 0.5 * seed) * (1 - 0.5 * u0);
+      var w1 = widthPx * px * (0.75 + 0.5 * seed) * (1 - 0.5 * u1);
+      pushQuad(Q2[2 * k], Q2[2 * k + 1], Q2[2 * k + 2], Q2[2 * k + 3], w0, w1, cA, cB);
+    }
+  }
+
+  // Fan: strands leave an origin and spread left, with a travelling wave and droop.
+  function fan(o, T) {
+    var count = Math.floor(o.n * o.vis);
+    for (var i = 0; i < count; i++) {
+      var id = i + o.seed;
+      var sA = sd(id, 0), sL = sd(id, 1), sW = sd(id, 2), sP = sd(id, 3), sZ = sd(id, 4), sB = sd(id, 5);
+      var ang = o.base + (sA - 0.5) * 2 * o.spread;
+      var L = o.L * (0.55 + 0.45 * sL), ph = sP * 6.283, fr = o.freq * (0.8 + 0.6 * sW);
+      var cs = Math.cos(ang), sn = Math.sin(ang), cn = Math.cos(ang);
+      for (var j = 0; j <= o.segs; j++) {
+        var u = j / o.segs, s = u * L;
+        var off = o.wave * L * u * Math.sin(fr * u * 6 + ph - T * o.speed);
+        P3[3 * j] = o.ox + s * cs - sn * off;
+        P3[3 * j + 1] = o.oy + s * sn + cn * off - o.droop * u * u * L;
+        P3[3 * j + 2] = o.oz + (sZ - 0.5) * 0.5 * u;
+      }
+      strand(o.segs, o.alpha * (0.5 + 0.5 * sB), o.width, sW);
+    }
+  }
+
+  // Beam: a horn (along x) that morphs into a twisted hourglass (along y) as m goes 0 to 1.
+  function beam(alpha, m, roll, tw) {
+    var n = 120, segs = 30;
+    for (var i = 0; i < n; i++) {
+      var sB = sd(i + 900, 5), sW = sd(i + 900, 2);
+      var th = (i / n) * 6.283 + (sd(i + 900, 1) - 0.5) * 0.15;
+      for (var j = 0; j <= segs; j++) {
+        var u = j / segs;
+        var r = 0.04 + 0.36 * u * u;
+        var hx = aspect * 0.6 - u * aspect * 1.6, hy = r * Math.cos(th + roll), hz = r * Math.sin(th + roll);
+        var rr = 0.28 + 0.72 * Math.pow(Math.abs(2 * u - 1), 1.2);
+        var gx = rr * Math.cos(th + tw * u), gy = (u - 0.5) * 1.9, gz = rr * Math.sin(th + tw * u);
+        P3[3 * j] = lerp(hx, gx, m); P3[3 * j + 1] = lerp(hy, gy, m); P3[3 * j + 2] = lerp(hz, gz, m);
+      }
+      strand(segs, alpha * (0.5 + 0.5 * sB), 1.5, sW);
+    }
+  }
+
+  var CP = [[-1.9, -0.7, -0.4], [-1.4, -0.1, 0.1], [-0.6, 0.5, 0.3], [0.2, 0.9, -0.1], [0.9, 0.4, -0.3], [1.3, -0.3, 0.2], [0.6, -0.9, 0.3], [-0.4, -0.6, -0.2], [-1.1, -0.9, 0.1]];
+  function loopAt(u) {
+    var N = CP.length, f = (u - Math.floor(u)) * N, i1 = Math.floor(f), t = f - i1;
+    var p0 = CP[(i1 - 1 + N) % N], p1 = CP[i1 % N], p2 = CP[(i1 + 1) % N], p3 = CP[(i1 + 2) % N];
+    var out = [0, 0, 0];
+    for (var c = 0; c < 3; c++) {
+      var a = p0[c], b = p1[c], cc = p2[c], d = p3[c];
+      out[c] = 0.5 * ((2 * b) + (-a + cc) * t + (2 * a - 5 * b + 4 * cc - d) * t * t + (-a + 3 * b - 3 * cc + d) * t * t * t);
+    }
+    return out;
+  }
+  // Tube: one glossy bundle flying along a looping path; strands shade from bright centre to dark rim.
+  function tube(alpha, scale, dz) {
+    var n = 80, segs = 40;
+    for (var i = 0; i < n; i++) {
+      var ph = sd(i + 1500, 0) * 6.283, sB = sd(i + 1500, 3), sW = sd(i + 1500, 2);
+      var bright = 0.12 + 1.38 * Math.cos(ph) * Math.cos(ph);
+      var r = 0.05 * scale;
+      for (var j = 0; j <= segs; j++) {
+        var u = j / segs, p = loopAt(u), q = loopAt(u + 0.01);
+        var tx = q[0] - p[0], ty = q[1] - p[1], tl = Math.sqrt(tx * tx + ty * ty) || 1;
+        var nx = -ty / tl, ny = tx / tl;
+        var cph = Math.cos(ph), sph = Math.sin(ph);
+        P3[3 * j] = (p[0] * scale) + r * cph * nx;
+        P3[3 * j + 1] = (p[1] * scale) + r * cph * ny;
+        P3[3 * j + 2] = p[2] * scale + r * sph + dz;
+      }
+      strand(segs, alpha * bright * (0.75 + 0.25 * sB), 1.6, sW);
+    }
+  }
+
+  // Iris: radial fibres behind the dashboard.
+  function iris(alpha, r0, r1) {
+    var n = 220;
+    for (var i = 0; i < n; i++) {
+      var th = (i / n) * 6.283, sB = sd(i + 2200, 5), sW = sd(i + 2200, 2);
+      var cx = Math.cos(th), cy = Math.sin(th);
+      P3[0] = cx * r0 * aspect; P3[1] = 0.4 + cy * r0; P3[2] = -0.5;
+      P3[3] = cx * r1 * aspect; P3[4] = 0.4 + cy * r1; P3[5] = -0.5;
+      strand(1, alpha * (0.6 + 0.4 * sB), 1.2, sW);
+    }
+  }
+
+  // Loose sparkles that drift over the fan, and a few large soft discs.
+  function sparkles(alpha, T) {
+    if (alpha < 0.01) return;
+    for (var i = 0; i < 260; i++) {
+      var sx = sd(i + 3000, 0), sy = sd(i + 3000, 1), sz = sd(i + 3000, 2);
+      var x = (sx - 0.5) * 2 * aspect, y = (sy - 0.5) * 2 + 0.05 * Math.sin(T + i);
+      var tw = 0.5 + 0.5 * Math.sin(T * (1 + sz * 3) + i);
+      var p = proj(x * 0.9 - 0.3, y * 0.9, 0);
+      pushDot(p[0], p[1], (1 + 2.5 * sz * sz) * (2 / H), [HI[0] * alpha * tw * 0.8, HI[1] * alpha * tw * 0.8, HI[2] * alpha * tw * 0.8, 1]);
+    }
+  }
+
+  function render(tau, now) {
+    var T = now / 1000;
+    var grow = smooth((now - t0) / 2200);
+    CAM = 6 - key([[3.2, 0], [3.6, 0.5], [4.0, 2.4], [4.4, 3.2], [5.4, 3.5], [9.8, 0.2], [14, 0.4], [16, 0.8], [18.4, 1.2]], tau);
+    nv = 0;
+    var heroA = grow * key([[3.2, 1], [7.0, 1], [8.4, 0.3], [11.6, 0], [11.7, 0]], tau);
+    if (heroA > 0.002) {
+      fan({
+        n: 160, segs: 28, seed: 0, ox: aspect * 1.05, oy: -0.2, oz: 0, base: Math.PI,
+        spread: key([[3.2, 0.85], [7.0, 0.85], [8.4, 0.33], [11.6, 0.3]], tau),
+        L: aspect * 1.75, droop: 0.35, wave: 0.12, freq: 2.2, speed: 1.2,
+        alpha: heroA * 0.7, width: 1.3, vis: 0.3 + 0.7 * grow
+      }, T);
+      sparkles(heroA * 0.8, T);
+    }
+    var brushA = key([[4.6, 0], [4.9, 1], [9.0, 1], [10.0, 0]], tau);
+    if (brushA > 0.002) {
+      fan({
+        n: 110, segs: 28, seed: 400, ox: aspect * 0.48, oy: 0.02, oz: 0, base: Math.PI,
+        spread: 1.0, L: aspect * 1.1,
+        droop: key([[4.6, 2.2], [7.0, 2.0], [8.2, 0.2], [9.2, 0.1]], tau),
+        wave: 0.15, freq: 3, speed: 1.6, alpha: brushA * 0.6, width: 1.9,
+        vis: key([[4.6, 0], [4.7, 0.2], [4.85, 0.4], [5.0, 0.6], [5.2, 0.75], [5.5, 0.9], [5.9, 1]], tau)
+      }, T);
+    }
+    var hornA = key([[9.0, 0], [9.4, 0.9], [15.5, 0.9], [15.9, 0]], tau);
+    if (hornA > 0.002) {
+      var hourM = key([[12.4, 0], [13.7, 1], [15.7, 1], [16.2, 0]], tau);
+      var roll = -0.35 * key([[9.0, 0], [12, 1]], tau);
+      var tw = 2.75 * hourM;
+      beam(hornA * 0.7, hourM, roll, tw);
+    }
+    var tubeA = key([[15.7, 0], [16.3, 1], [18.2, 1], [18.6, 0]], tau);
+    if (tubeA > 0.002) {
+      tube(tubeA, key([[16, 0.28], [17, 0.34], [18.4, 0.42]], tau), key([[16, 0], [17, 0.2], [18.4, 0.45]], tau));
+    }
+    var irisA = key([[18.55, 0], [19.2, 1], [20.6, 0.9], [21.6, 0]], tau);
+    if (irisA > 0.002) {
+      iris(irisA, key([[18.6, 0.03], [18.8, 0.04], [19.2, 0.09], [19.6, 0.16], [20.2, 0.32]], tau),
+        key([[18.6, 0.05], [18.8, 0.09], [19.2, 0.19], [19.6, 0.45], [20.2, 0.95]], tau));
+    }
+    if (!gl) return;
+    gl.clearColor(10 / 255, 5 / 255, 6 / 255, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (nv > 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, buf.subarray(0, nv * 6));
+      gl.drawArrays(gl.TRIANGLES, 0, nv);
+    }
+  }
+
+  function scramble(el) {
+    if (el.getAttribute('data-done')) return;
+    el.setAttribute('data-done', '1');
+    if (reduce) return;
+    var final = el.innerHTML, plain = el.textContent, t = 0, steps = 18;
+    var chars = 'ABCDEFGHJKLMNOPQRSTUVWXYZ0123456789#%+';
+    var timer = setInterval(function(){
+      t++;
+      var out = '';
+      for (var i = 0; i < plain.length; i++) {
+        var ch = plain.charAt(i);
+        out += (i / plain.length < t / steps || ch === ' ') ? ch : chars.charAt(Math.floor(Math.random() * chars.length));
+      }
+      el.textContent = out;
+      if (t >= steps) { clearInterval(timer); el.innerHTML = final; }
+    }, 40);
+  }
+
+  function updateDom(tau) {
+    var h = fade(tau, 0, 0, 3.4, 3.9);
+    heroEl.style.opacity = h[0]; heroEl.style.transform = 'translate3d(0,' + h[1] + 'px,0)';
+    var a = fade(tau, 4.6, 5.1, 7.0, 7.9);
+    aboutEl.style.opacity = a[0]; aboutEl.style.transform = 'translate3d(0,' + a[1] + 'px,0)';
+    var s = fade(tau, 13.6, 14.2, 15.75, 16.45);
+    solEl.style.opacity = s[0]; solEl.style.transform = 'translate3d(0,' + s[1] + 'px,0)';
+    if (a[0] > 0.05) { var hd = aboutEl.querySelector('[data-scramble]'); if (hd) scramble(hd); }
+    if (s[0] > 0.05) { var hs = solEl.querySelector('[data-scramble]'); if (hs) scramble(hs); }
+    var p = smooth((tau - 19.3) / 3.3);
+    var op = smooth((tau - 19.3) / 0.5);
+    dashEl.style.opacity = op;
+    dashEl.style.transform = 'translate3d(0,' + ((1 - p) * 62 * H / 100) + 'px,0) rotateX(' + (48 * (1 - p)) + 'deg)';
+  }
+
+  function tick(now) {
+    var dt = lastT ? Math.min(0.05, (now - lastT) / 1000) : 0.016;
+    lastT = now;
+    sSm = reduce ? sGoal : sSm + (sGoal - sSm) * (1 - Math.exp(-dt / 0.15));
+    var tau = tauOf(sSm);
+    updateDom(tau);
+    render(tau, now);
+    requestAnimationFrame(tick);
+  }
+
+  function onScroll() {
+    var s = (window.scrollY || 0) / K;
+    sGoal = Math.max(0, Math.min(18, s));
+  }
+
+  function liveStats() {
+    fetch('/api/stats').then(function(r){ return r.json(); }).then(function(d){
+      document.querySelectorAll('[data-live]').forEach(function(el){
+        var k = el.getAttribute('data-live');
+        if (d[k] !== undefined) el.textContent = typeof d[k] === 'number' ? d[k].toLocaleString() : d[k];
+      });
+    }).catch(function(){});
+  }
+
+  resize(); initGL(); t0 = performance.now(); onScroll();
+  window.addEventListener('resize', function(){ resize(); onScroll(); });
+  window.addEventListener('scroll', onScroll, { passive: true });
+  liveStats(); setInterval(liveStats, 15000);
+  requestAnimationFrame(tick);
 })();
-</script></body></html>`;
+</script>
+</body></html>
+`;
 }
 
 // ── How it works: a separate page with its own layout and motion (shares the sky and top bar) ──
